@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import base64
+import binascii
 import bisect
 import json
 import logging
@@ -39,7 +41,9 @@ from urllib.parse import urlparse
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     Field,
+    PlainSerializer,
 )
 
 from wrapp.datastructures.command_context import (
@@ -64,6 +68,7 @@ from wrapp.utils.storage_interface import (
     SerializedResourceIdentity,
 )
 from wrapp.utils.utils import (
+    FailedCommand,
     StorageOperationError,
     escape_legacy_storage_address,
     get_path_from_url,
@@ -72,6 +77,7 @@ from wrapp.utils.utils import (
 logger = logging.getLogger("omni.wrapp")
 
 
+@wrapp_public_api
 class PatchOperationType(str, Enum):
     """Enum for the different patch operations. Each key has its name as a string value."""
 
@@ -80,6 +86,8 @@ class PatchOperationType(str, Enum):
     copy = "copy"  #: Enum value indicating :class:`PatchOpCopy`
     add_tag = "add_tag"  #: Enum value indicating :class:`PatchOpAddTag`
     delete_tag = "delete_tag"  #: Enum value indicating :class:`PatchOpDeleteTag`
+    create_file = "create_file"  #: Enum value indicating :class:`PatchOpCreateFile`
+    append_file = "append_file"  #: Enum value indicating :class:`PatchOpAppendFile`
 
 
 class ItemType(str, Enum):
@@ -152,6 +160,7 @@ class PatchOpBase(BaseModel, ABC):
         return self.stable_order_sort_key() < other.stable_order_sort_key()
 
 
+@wrapp_public_api
 class PatchOpCopy(PatchOpBase):
     """Patch operation copying a file."""
 
@@ -161,6 +170,11 @@ class PatchOpCopy(PatchOpBase):
     hash: Optional[str] = None  #: If available, the hash of the source file for optimization
     resource_identity_v2: Optional[str] = Field(default=None, min_length=1)  #: Read token for the exact source bytes.
     item_type: ItemType  #: Deprecated - WRAPP only copies files which implicitly creates folders.
+    hashes: Optional[Dict[str, str]] = None
+    """The hashes the copied file must have, by algorithm name as in :class:`~wrapp.CatalogItem` (``sha256``,
+    ``sha256-first1m``). The patches of the ``std`` commands name them; :func:`Patch.execute` does not check them.
+    """
+    size: Optional[int] = None  #: The size the copied file must have, named together with ``hashes``.
 
     def _description(self) -> str:
         hash_txt = f"with hash {self.hash}" if hash is not None else ""
@@ -206,6 +220,7 @@ class PatchOpCopy(PatchOpBase):
         return "Copy file"
 
 
+@wrapp_public_api
 class PatchOpDelete(PatchOpBase):
     """Patch operation deleting a file."""
 
@@ -327,16 +342,95 @@ class PatchOpDeleteTag(PatchOpBase):
         return "Delete Tag"
 
 
+def _decode_file_data(value: Any) -> Any:
+    # A patch file holds the bytes as a base64 string; Python code passes bytes.
+    if isinstance(value, str):
+        try:
+            return base64.b64decode(value, validate=True)
+        except (binascii.Error, ValueError) as e:
+            raise ValueError(f"file data must be base64: {e}") from e
+    return value
+
+
+#: The bytes of a file held in a patch operation: ``bytes`` in Python, a base64 string in a patch file.
+PatchFileData = Annotated[
+    bytes,
+    BeforeValidator(_decode_file_data),
+    PlainSerializer(lambda data: base64.b64encode(data).decode("ascii"), return_type=str, when_used="json"),
+]
+
+STD_PATCH_OPERATION_TYPES = (PatchOperationType.create_file, PatchOperationType.append_file)
+"""The operations only the patches of the ``std`` commands hold. ``wrapp.std.std_apply_patch`` applies them;
+:func:`Patch.execute` does not."""
+
+
+class _StdPatchOp(PatchOpBase):
+    """Base of the operations that only ``wrapp.std.std_apply_patch`` applies."""
+
+    dst: str  #: The target file path.
+    data: PatchFileData  #: The bytes; a base64 string in a patch file.
+
+    async def execute(self, patch: "Patch", context: CommandParameters, verbose: bool = False) -> None:
+        # Raised, not reported as an error of this one operation: nothing of such a patch may be applied here.
+        raise FailedCommand(f"Can't {self._description()} with Patch.execute: apply a patch of the std commands with std_apply_patch")
+
+    def concurrency_group(self) -> Tuple[_ConcurrencyGroup, int]:
+        # Before every other operation, so that Patch.execute stops before it has copied or deleted anything.
+        return _ConcurrencyGroup.normal_ops, -1
+
+
+@wrapp_public_api
+class PatchOpCreateFile(_StdPatchOp):
+    """Patch operation writing a small generated file from the bytes it carries, replacing an existing file. Only
+    the patches of the ``std`` commands hold it (definition, BOM, dependency index, workspace file, carried
+    metadata); content files are always copied."""
+
+    operation_type: Literal[PatchOperationType.create_file] = PatchOperationType.create_file
+
+    def _description(self) -> str:
+        return f"Create file {self.dst} ({len(self.data)} bytes)"
+
+    def stable_order_sort_key(self) -> str:
+        return self.dst + "#createfile"
+
+    def taskname(self) -> str:
+        return "Create file"
+
+
+@wrapp_public_api
+class PatchOpAppendFile(_StdPatchOp):
+    """Patch operation appending the lines it carries to a file; the file is created when it is missing. Only the
+    patches of the ``std`` commands hold it, for the new line of a repository index: lines that another writer added
+    after the patch was planned are kept.
+
+    ``data`` is one or more complete lines, each ending with a newline. It does not depend on what the file holds
+    when the patch is planned. Whoever applies the operation makes the lines start on a line of their own: when the
+    file is there and its content does not end with a newline, a newline is written before ``data``. Everything
+    else is written as it is, and what the file holds is kept byte for byte."""
+
+    operation_type: Literal[PatchOperationType.append_file] = PatchOperationType.append_file
+
+    def _description(self) -> str:
+        return f"Append {len(self.data)} bytes to {self.dst}"
+
+    def stable_order_sort_key(self) -> str:
+        return self.dst + "#appendfile"
+
+    def taskname(self) -> str:
+        return "Append to file"
+
+
 # Doing polymorphic serialization and deserialization with Pydantic 2.8.2 without an explicit
 # list of all types is surprisingly hard and in this context unnecessary.
 # This is the way the Pydantic authors think it should work.
 PatchOpUnion = Annotated[
-    Union[PatchOpCopy, PatchOpDelete, PatchOpCreateFolder, PatchOpAddTag, PatchOpDeleteTag], Field(discriminator="operation_type")
+    Union[PatchOpCopy, PatchOpDelete, PatchOpCreateFolder, PatchOpAddTag, PatchOpDeleteTag, PatchOpCreateFile, PatchOpAppendFile],
+    Field(discriminator="operation_type"),
 ]
 
 
 class PatchOpList(WRAPPFileModel):
-    format_version: WRAPPModelVersion = WRAPPModelVersion(version_string="3.0")
+    format_version: WRAPPModelVersion = WRAPPModelVersion(version_string="3.1")
     operations: list[PatchOpUnion]
 
     @classmethod
@@ -347,6 +441,10 @@ class PatchOpList(WRAPPFileModel):
         # v3: preserve resource_identity_v2 on copy operations. This is a major
         #     version because old nested PatchOpCopy models cannot preserve an
         #     unknown field when a newer patch is loaded and saved.
+        # v3.1: hashes and size on copy operations, and the create_file and append_file operations of the std
+        #     commands. A minor version by decision, although a 3.0 release drops the two fields when it saves such
+        #     a patch again and cannot read a patch that holds the new operations (see VFM-2 in
+        #     architecture/versioned-file-models.md).
         data_dict = read_data.model_dump()
         data_dict.pop("format_version")  # we do not want to override format_version
         for operation in data_dict["operations"]:

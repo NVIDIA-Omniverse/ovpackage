@@ -43,7 +43,7 @@ The agent will automatically:
 | File | Purpose |
 |------|---------|
 | `SKILL.md` | Core skill: concepts, command reference, workflows, gotchas |
-| `references/cli-reference.md` | Complete syntax for all 26 commands |
+| `references/cli-reference.md` | Command syntax and option reference; installed `--help` is authoritative |
 | `references/pipeline-recipes.md` | Step-by-step multi-command workflows |
 | `references/storage-and-auth.md` | Storage URLs, auth methods, env vars |
 
@@ -59,4 +59,4 @@ ovpackage is a CLI tool for versioned asset management. It supports:
 - **Freezing** reproducible builds from catalogs
 - **Verifying** package integrity with hash checks
 
-Supported storage backends: Amazon S3, Azure Blob Storage, Google Cloud Storage, Nucleus, and local filesystem.
+Supported storage backends: Amazon S3, Azure Blob Storage, Google Cloud Storage, read-only HTTP/HTTPS, read-only Hugging Face datasets, Nucleus, Storage API, and local filesystem.

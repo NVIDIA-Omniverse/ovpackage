@@ -63,8 +63,11 @@ def get_public_members(module):
 # TODO - we need to discuss if we want to expose anything other than the top level wrapp module's items.
 # For now, only checking top level wrapp
 def check_annotation(annotation):
-    # If the annotation is a builtin type, we assume it's fine.
-    if isinstance(annotation, type) and annotation.__module__ == "builtins":
+    # If the annotation is a builtin type or one of typing's own classes (Any, BinaryIO), we assume it's fine.
+    if isinstance(annotation, type) and annotation.__module__ in ("builtins", "typing"):
+        return
+    # A type variable stands for a type the caller chooses, so there is nothing to mark.
+    if isinstance(annotation, typing.TypeVar):
         return
     # If it's a user-defined type, it should be marked.
     if isinstance(annotation, type):

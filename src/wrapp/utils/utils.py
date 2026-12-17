@@ -15,6 +15,7 @@
 
 import logging
 import os
+import platform
 import random
 import re
 import string
@@ -256,7 +257,12 @@ def join_url_path(base: str, *relative_paths: str) -> str:
         return join_paths(base, *relative_paths)
     parsed = urlsplit(base)
     suffix = quote(join_paths(*relative_paths).replace("\\", "/").lstrip("/"), safe="/")
-    return urlunsplit(parsed._replace(path=parsed.path.rstrip("/") + "/" + suffix))
+    joined = urlunsplit(parsed._replace(path=parsed.path.rstrip("/") + "/" + suffix))
+    # Preserve an explicit empty query so the Hugging Face backend can reject it.
+    if parsed.scheme == "hf" and not parsed.query and "?" in base.partition("#")[0]:
+        address, separator, fragment = joined.partition("#")
+        return f"{address}?{separator}{fragment}"
+    return joined
 
 
 def escape_legacy_storage_address(address: str) -> str:
@@ -346,6 +352,39 @@ def file_url_to_path(address: str) -> str:
         raise ValueError(f"Expected a file URL or native filesystem path: {address}")
     errors = "surrogateescape" if os.name == "posix" else "replace"
     return unquote(get_path_from_url(address), errors=errors)
+
+
+def native_io_path(path: str) -> str:
+    """
+    Convert a path to Windows extended-length path format if needed.
+
+    On Windows, paths longer than 260 characters can cause errors.
+    This function prepends the '\\\\?\\' prefix for absolute paths on Windows
+    to enable extended-length paths (up to ~32,767 characters).
+
+    Args:
+        path: The path to convert
+
+    Returns:
+        Extended-length path on Windows if applicable, original path otherwise
+    """
+    if platform.system() != "Windows":
+        return path
+
+    # Already an extended path
+    if path.startswith("\\\\?\\"):
+        return path
+
+    # Convert to absolute path first
+    abs_path = os.path.abspath(path)
+
+    # UNC paths need special handling
+    if abs_path.startswith("\\\\"):
+        # UNC path: \\server\share -> \\?\UNC\server\share
+        return "\\\\?\\UNC\\" + abs_path[2:]
+    else:
+        # Regular path: C:\path -> \\?\C:\path
+        return "\\\\?\\" + abs_path
 
 
 def get_base_directory_from_url(url: str) -> str:

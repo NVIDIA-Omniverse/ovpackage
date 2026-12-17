@@ -26,6 +26,20 @@ installs are allowed when the destination storage reports case-sensitive
 behavior. Search for `Cross platform case insensitive path conflicts found` in
 the install output or logs when diagnosing this case-only path conflict.
 
+Local destination checks use read-only filesystem metadata and never create
+probe files. Windows NTFS directory flags and Linux ext4/F2FS directory flags
+are supported. FAT/vfat and exFAT destinations are conservatively treated as
+case-insensitive, including unusual case-sensitive vfat mounts. For a missing
+destination, ovpackage checks the nearest existing ancestor and assumes newly
+created directories inherit its behavior.
+
+If the filesystem is unsupported or its metadata cannot be queried, packages
+with case-only path conflicts are refused with ``Unable to determine case
+sensitivity``. Packages without such conflicts do not require this check.
+This destination-level check does not recursively inspect existing nested
+directories or mount points with different case-sensitivity rules. The same
+protection applies when mirroring or importing packages.
+
 Use `--hash-cache-file` (`--hcf`) to speed up repeated installs by caching file
 hashes between runs. See generic parameters for details.
 Legacy pickle cache files (ovpackage `<=2.1.0`) are rejected; see [CLI](../cli.md) for JSON format and

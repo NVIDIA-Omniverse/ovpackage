@@ -195,7 +195,7 @@ async def export_package(
     :param overwrite: Flag to allow overwriting the tar file in case it already exists
     :param dedup: Specify this to deduplicate content on export, i.e. don't store files by their name in the tar but by their hash
     :param strip_source: When True, clear the source and repository provenance fields in the exported .wrapp file so internal addresses are not published. Mutually exclusive with canonical_source.
-    :param canonical_source: When set, record this canonical base URL as the source/repository provenance instead of the internal address. Mutually exclusive with strip_source.
+    :param canonical_source: When set, record this nonempty canonical base path or URL as the source/repository provenance instead of the internal address. Mutually exclusive with strip_source.
     :param context: Global configuration parameters
     :param scheduler: Optionally pre-constructed SchedulerContext. When calling many functions in a row make sure to pre-construct the scheduler.
 
@@ -208,7 +208,9 @@ async def export_package(
 
     if scheduler is None:
         raise RuntimeError("No scheduler present and ensure_scheduler malfunctioned, program error!")
-    if strip_source and canonical_source:
+    if canonical_source is not None:
+        validate_non_empty_string("canonical_source", canonical_source)
+    if strip_source and canonical_source is not None:
         raise FailedCommand("Use either --strip-source or --canonical-source, not both.")
     if catalog and repo:
         raise FailedCommand(

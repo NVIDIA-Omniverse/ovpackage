@@ -78,7 +78,7 @@ logger = logging.getLogger("omni.wrapp")
 @capture_auth
 @async_typer
 async def get_command(
-    url: str = typer.Argument(..., help="source URL to download, e.g. omniverse://localhost/assets/lib1/.dependencies.wrapp"),
+    url: str = typer.Argument(..., help="source URL to download, e.g. ./assets/lib1/.dependencies.wrapp"),
     filename: str = OutputFilenameOption,
     overwrite: bool = OverwriteFlag,
     auth: Optional[List[str]] = AuthOption,

@@ -28,34 +28,15 @@ Confirm Python is available and reports a 3.11.x or 3.12.x version:
 python --version
 ```
 
-### Installing the ovpackage Wheel
+### Installing ovpackage
 
-2. (Recommended) Create and activate a virtual environment so ovpackage and its dependencies stay
-   isolated from the rest of your system:
+Create and activate a virtual environment as described in the [getting started guide](../getting-started.md), then install from PyPI:
 
-   ```bash
-   python -m venv ovpackage-env
-   ```
+```bash
+python -m pip install ovpackage
+```
 
-   Activate it on **Linux**:
-
-   ```bash
-   source ovpackage-env/bin/activate
-   ```
-
-   Or on **Windows (PowerShell)**:
-
-   ```powershell
-   ovpackage-env\Scripts\Activate.ps1
-   ```
-
-3. Install the wheel using pip, specifying `pypi.org` as an extra index URL to resolve the
-   `omniverseclient` dependency:
-
-   ```bash
-   ```
-
-   Replace `<version>` with the actual version number of the downloaded wheel file.
+Local filesystem support is included. Add extras only for the remote backends you use, for example `python -m pip install "ovpackage[s3]"`.
 
 ### Using the ovpackage CLI
 

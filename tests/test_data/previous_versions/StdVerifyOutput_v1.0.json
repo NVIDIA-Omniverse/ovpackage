@@ -1,0 +1,14 @@
+{
+    "format_version": {
+        "version_string": "1.0"
+    },
+    "valid": true,
+    "items": [
+        {
+            "kind": "metadata_missing",
+            "path": ".metadata/com.nvidia.simready.packaging.revision.json",
+            "package_id": "com.example.wood",
+            "message": "registered metadata file is missing; the package was accepted as incomplete"
+        }
+    ]
+}

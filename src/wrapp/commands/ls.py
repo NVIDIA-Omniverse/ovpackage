@@ -16,6 +16,7 @@
 import fnmatch
 import logging
 from enum import Enum
+from functools import partial
 from typing import (
     List,
     Optional,
@@ -56,21 +57,28 @@ from wrapp.utils.coro import (
     force_wrapp_thread,
 )
 from wrapp.utils.ensure_scheduler import ensure_scheduler
+from wrapp.utils.nucleus_hash import calc_nucleus_hash_from_stream
 from wrapp.utils.scheduler_task_node import SchedulerTaskGroupNode
 from wrapp.utils.storage import (
     Result,
     Router,
     wrapp_list_directory,
     wrapp_list_file_tree,
+    wrapp_materialize,
     wrapp_stat,
 )
-from wrapp.utils.storage_interface import ListEntry
+from wrapp.utils.storage_interface import (
+    ListEntry,
+    ResourceAddress,
+)
+from wrapp.utils.task_throttler import CPUThrottler
 from wrapp.utils.utils import (
     FailedCommand,
     StorageOperationError,
     drop_query_params_fragments,
     format_size,
     get_base_directory_from_url,
+    is_file_url,
     is_folder,
     is_regular_file,
     join_url_path,
@@ -112,11 +120,11 @@ async def ls_command(
     with_hash: bool = typer.Option(
         False,
         "--with-hash",
-        help="Issue an extra metadata fetch (stat) per file so the Hash column "
-        "is populated. Required for backends whose list response omits the "
-        "nucleus hash (e.g. Storage API, where hashes live in a separate "
-        "Metadata service). Adds one round-trip per listed file. "
-        "Fails if a hash cannot be retrieved.",
+        help="Populate file hashes using the WRAPP hash format. Calculates hashes "
+        "from local file contents; fetches missing hashes with an extra stat "
+        "per file on remote backends (e.g. Storage API). Folders have no hash. "
+        "Use normal or long-tsv output to display hashes. "
+        "Fails if a file hash cannot be obtained.",
     ),
     auth: Optional[List[str]] = AuthOption,
     interactive_auth: bool = InteractiveAuthFlag,
@@ -205,11 +213,12 @@ async def ls(
     :param pattern: List of patterns used with fnmatch() to check if an item is part of the output set. At least one pattern should match for inclusion. Case sensitive!
     :param output_format: One of the possible output formats
     :param print_to_console: Whether to print the result instead of collecting and returning a list
-    :param with_hash: When True, issue an extra stat per file so the nucleus hash is populated even on backends whose list response omits it (e.g. Storage API). Adds one round-trip per file.
+    :param with_hash: Populate file hashes in WRAPP's sha-256-flat format. Calculate missing local hashes from file contents; fetch missing remote hashes with an extra stat (e.g. Storage API). Folders have no hash. Applies at the requested listing depth and only to matching files.
     :param scheduler: Optionally pre-constructed SchedulerContext. When calling many functions in a row make sure to pre-construct the scheduler.
 
     :return: The List of items discovered, empty if print is specified
     :raises FailedCommandValueError: When a required parameter is empty
+    :raises StorageOperationError: When a requested file hash cannot be obtained
     """
     # Note: base_url can be empty when listing a single file directly
     validate_non_empty_string("url", url)
@@ -322,7 +331,7 @@ class Lister:
                 raise StorageOperationError(f"Failed to list {url}: {e}") from e
 
     async def _enrich_with_hash(self, item: ListEntry, result_item: "LsResultItem", full_path: str) -> None:
-        """Fetch nucleus_hash for *item* via stat() and patch it onto both the
+        """Fetch or calculate nucleus_hash and patch it onto both the
         ListEntry (so deferred printing sees it) and the LsResultItem (so the
         returned list carries it).
 
@@ -332,6 +341,15 @@ class Lister:
         stat_result, stat_item = await wrapp_stat(full_path)
         if stat_result != Result.OK or stat_item is None:
             raise StorageOperationError(f"stat failed for '{full_path}' (result={stat_result})")
+        if not stat_item.nucleus_hash and is_file_url(full_path):
+            async with wrapp_materialize(ResourceAddress(full_path)) as local_file:
+                await CPUThrottler.me().process_local_task_multi_threaded(
+                    partial(setattr, stat_item, "nucleus_hash"),
+                    self._calculate_local_hash,
+                    local_file.local_path(),
+                    full_path,
+                    stat_item.size,
+                )
         hash_value = stat_item.nucleus_hash
         if not hash_value:
             raise StorageOperationError(f"backend returned no hash for '{full_path}'")
@@ -341,6 +359,17 @@ class Lister:
         except Exception as e:
             # Some ListEntry implementations reject re-setting; harmless here.
             logger.debug("Could not set nucleus_hash on ListEntry for %s: %s", full_path, e)
+
+    @staticmethod
+    def _calculate_local_hash(path: str, full_path: str, expected_size: Optional[int]) -> str:
+        try:
+            with open(path, "rb") as stream:
+                hash_value, size = calc_nucleus_hash_from_stream(stream)
+        except OSError as e:
+            raise StorageOperationError(f"Could not calculate hash for '{full_path}': {e}") from e
+        if size != expected_size:
+            raise StorageOperationError(f"File size changed while hashing '{full_path}': {size} != {expected_size}")
+        return hash_value
 
     def _process_item(self, task_node: SchedulerTaskGroupNode, item: ListEntry, full_path: str):
         # Decide whether to output this item or not

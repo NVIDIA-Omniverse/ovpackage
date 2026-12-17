@@ -23,6 +23,7 @@ from typing import (
     Self,
 )
 
+from rich.console import Console
 from rich.live import Live
 from rich.logging import RichHandler
 from rich.style import Style
@@ -71,9 +72,9 @@ class CLIProgressPrinter:
     def live_display(self) -> Live:
         if not self.__class__._live_display:
             # Lazy creation to make the redirect of logging work
-            self.__class__._live_display = Live()
+            self.__class__._live_display = Live(console=Console(stderr=True), transient=True, redirect_stdout=False, redirect_stderr=False)
             if self._verbosity != ProgressReportVerbosity.off and not self._disable_progress_report_for_tests:
-                rich_handler = RichHandler()
+                rich_handler = RichHandler(console=self.__class__._live_display.console)
                 rich_handler.setLevel(logging.getLogger().level)
                 formatter = logging.Formatter("%(message)s")
                 rich_handler.setFormatter(formatter)
@@ -93,7 +94,7 @@ class CLIProgressPrinter:
             self.live_display().stop()
 
     def print_progress(self, progress_report: ProgressReport):
-        if self._verbosity == ProgressReportVerbosity.off:
+        if self._verbosity == ProgressReportVerbosity.off or not self.live_display().console.is_terminal:
             return
 
         @dataclasses.dataclass
@@ -248,9 +249,11 @@ class CLIProgressPrinter:
                     column_data.append(str(pr.task_counts.done) if isinstance(pr.task_counts, _TaskNodeTaskCounts) else "")
                     progress_table.add_row(
                         *column_data,
-                        style=in_progress_style
-                        if (not isinstance(pr.task_counts, _TaskNodeTaskCounts)) or not pr.task_counts.finished()
-                        else done_style,
+                        style=(
+                            in_progress_style
+                            if (not isinstance(pr.task_counts, _TaskNodeTaskCounts)) or not pr.task_counts.finished()
+                            else done_style
+                        ),
                     )
                     row_index_last_added = index
                 elif row_index_last_added < index - 1 and pr.indent == progress_rows[row_index_last_added].indent:

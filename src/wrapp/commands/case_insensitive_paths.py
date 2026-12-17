@@ -23,7 +23,14 @@ logger = logging.getLogger("omni.wrapp")
 
 
 def is_case_insensitive_destination(destination: str) -> bool:
-    return not wrapp_is_case_sensitive(destination)
+    sensitivity = wrapp_is_case_sensitive(destination)
+    if sensitivity is None:
+        raise FailedCommand(
+            f"Unable to determine case sensitivity for destination '{destination}' using read-only filesystem metadata. "
+            "The package contains paths differing only by case and cannot safely be written here. "
+            "Use a supported case-sensitive destination or rename the conflicting package paths."
+        )
+    return not sensitivity
 
 
 def _catalog_case_insensitive_path_conflicts(catalog: Catalog) -> list[str]:
@@ -34,10 +41,13 @@ def _catalog_case_insensitive_path_conflicts(catalog: Catalog) -> list[str]:
 
 
 def _case_insensitive_path_conflicts(catalog: Catalog, destination: str) -> list[str]:
+    conflicting_paths = _catalog_case_insensitive_path_conflicts(catalog)
+    if not conflicting_paths:
+        return []
     if not is_case_insensitive_destination(destination):
         return []
 
-    return _catalog_case_insensitive_path_conflicts(catalog)
+    return conflicting_paths
 
 
 def _format_case_insensitive_path_conflicts(conflicting_paths: list[str]) -> str:

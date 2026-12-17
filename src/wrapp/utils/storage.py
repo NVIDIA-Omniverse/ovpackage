@@ -291,6 +291,15 @@ def wrapp_list_directory_supported(url: str) -> bool:
     return Router.me().storage_for_read(url).supports_list_directory()
 
 
+@sync_force_wrapp_thread
+def wrapp_is_local_storage(url: str) -> bool:
+    """Whether source routing selects native local storage, including the local clientlib fallback.
+
+    A file: spelling alone is insufficient: configured Storage API scopes can own those addresses.
+    """
+    return Router.me()._get_storage(url)[1] == StorageType.Local
+
+
 @async_for_in_wrapp_thread
 async def wrapp_list_file_tree(url: str) -> AsyncGenerator[ListEntry, bool]:
     r = Router.me().storage_for_read(url)
@@ -377,6 +386,7 @@ async def wrapp_copy_resource_identity(
 ) -> Result:
     """Copy exact bytes selected by a backend-issued resource identity."""
     Stats.get().increment(StatType.COPY_ASYNC)
+    await Router.me().bootstrap_resource_identity_routes(resource_identity)
     read_storage, read_storage_type, write_storage, write_storage_type = Router.me().storages_for_resource_identity_copy(
         resource_identity, dst_url
     )
@@ -491,6 +501,7 @@ async def wrapp_copy_resource_identity_optimized(
     """Copy version-locked catalog bytes, using create-with-hash when possible."""
     source_description = source_description or resource_identity
     router = Router.me()
+    await router.bootstrap_resource_identity_routes(resource_identity)
     source_storage, source_storage_type, target_storage, target_storage_type = router.storages_for_resource_identity_copy(
         resource_identity, copy_target
     )
@@ -552,7 +563,7 @@ async def wrapp_url_is_folder(url: str) -> bool:
     elif result in [Result.ERROR_NOT_FOUND, Result.ERROR_WRONG_TYPE]:
         return False
     else:
-        raise RuntimeError(f"Can't determine if {url} is a folder, received {result}")
+        raise StorageOperationError(f"Can't determine if {url} is a folder, received {result}", result)
 
 
 async def _wrapp_read_file_content_async(file_url: str) -> Tuple[Result, bytes]:
@@ -585,6 +596,7 @@ async def wrapp_read_resource_identity(
     """
     Stats.get().increment(StatType.READ_FILE)
     router = Router.me()
+    await router.bootstrap_resource_identity_routes(resource_identity)
     storage = router.storage_for_resource_identity(resource_identity)
     if expected_hash is None:
         return await storage.read_resource_identity(resource_identity)
@@ -601,6 +613,7 @@ async def wrapp_download_resource_identity(
 ) -> Result:
     """Stream a backend-issued identity to a local file."""
     Stats.get().increment(StatType.READ_FILE_ASYNC)
+    await Router.me().bootstrap_resource_identity_routes(resource_identity)
     storage = Router.me().storage_for_resource_identity(resource_identity)
     if expected_hash is None:
         return await storage.download_resource_identity(resource_identity, dst_url, overwrite)
@@ -615,6 +628,8 @@ async def _materialize_local_file(
     expected_hash: Optional[str],
 ) -> LocalReadOnlyFile:
     router = Router.me()
+    if resource_identity is not None:
+        await router.bootstrap_resource_identity_routes(resource_identity)
     backend = router.storage_for_resource_identity(resource_identity) if resource_identity is not None else router.storage_for_read(address)
     # Reserve staging capacity outside backend throttlers, including when a
     # backend ultimately borrows a local/Hub file instead of downloading.
@@ -660,6 +675,16 @@ async def wrapp_materialize(
         yield local_file
     finally:
         await _release_materialized_file(stack)
+
+
+@force_wrapp_thread
+async def wrapp_resource_version_for_reference(
+    resource_identity: SerializedResourceIdentity, *, expected_hash: Optional[str] = None
+) -> str:
+    """Ask the identity's owning backend to validate and extract its explicit version."""
+    await Router.me().bootstrap_resource_identity_routes(resource_identity)
+    storage = Router.me().storage_for_resource_identity(resource_identity)
+    return await storage.resource_version_for_reference(resource_identity, expected_hash=expected_hash)
 
 
 def wrapp_resource_identity_for_manifest(
@@ -742,7 +767,7 @@ def wrapp_can_be_cached(url: str) -> bool:
 
 
 @sync_force_wrapp_thread
-def wrapp_is_case_sensitive(url: str) -> bool:
+def wrapp_is_case_sensitive(url: str) -> Optional[bool]:
     return Router.me().storage_for_read(url).is_case_sensitive(url)
 
 

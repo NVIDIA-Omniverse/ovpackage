@@ -45,6 +45,31 @@ previous_version_class_name_regex_str = r"([a-zA-Z_][a-zA-Z0-9_]*)_[vV][0-9]+_[0
 _previous_version_class_name_regex = re.compile(r"\"(#/\$defs/)?" + previous_version_class_name_regex_str + '"')
 
 
+# Fields of nested models that a release from before the version that added them does not keep when it writes a file
+# again. Only the root model of a file preserves unknown fields; a nested model such as CatalogItem ignores them.
+# Each entry is a decided exception to VFM-2 and VFM-3: class name -> [(version that added the field, DeepDiff path)].
+# CatalogItem.hashes (Catalog and PackageInfo 6.1): a 6.0 release drops it, and the std commands then refuse the
+# catalog instead of trusting it. test_older_release_drops_catalog_item_hashes checks exactly that loss. The data
+# fixtures can't show it: the current fixture has to equal the migrated older ones, so its items have no hashes.
+_NESTED_FIELDS_DROPPED_BY_OLDER_VERSIONS: dict[str, list[tuple[tuple[int, int], str]]] = {
+    "Catalog": [((6, 1), r"root\['items'\]\[\d+\]\['hashes'\]")],
+    "PackageInfo": [((6, 1), r"root\['catalog'\]\['items'\]\[\d+\]\['hashes'\]")],
+    # PatchOpCopy.hashes and PatchOpCopy.size (PatchOpList 3.1): a 3.0 release drops them, and a patch applies
+    # as before, without the check of the copied files. test_older_release_and_the_3_1_patch_format pins that down,
+    # and that a 3.0 release refuses a patch holding the operations 3.1 added.
+    "PatchOpList": [
+        ((3, 1), r"root\['operations'\]\[\d+\]\['hashes'\]"),
+        ((3, 1), r"root\['operations'\]\[\d+\]\['size'\]"),
+    ],
+}
+
+
+def _paths_dropped_by(model_class: type[VersionedFileModelBase], version: VersionedFileModelVersion) -> list[str]:
+    """DeepDiff paths of the nested fields that ``version`` of ``model_class`` is known to drop."""
+    known = _NESTED_FIELDS_DROPPED_BY_OLDER_VERSIONS.get(model_class.__name__, [])
+    return [path for added_in, path in known if model_class._format_version_tuple(version) < added_in]
+
+
 def _format_version_string(model_class: type[VersionedFileModelBase], version: VersionedFileModelVersion) -> str:
     return model_class._format_version_to_string(version)
 
@@ -311,6 +336,7 @@ async def assert_backwards_forwards_compatibility(
         # Check backwards compatibility: the current version can read files written by the old versions
         current_instance_old_file: VersionedFileModelBase = await test_class.load(str(file_path_for_version))
         assert current_instance_old_file.format_version == current_version
+
         # Super special case: the .wrapp_preserve_empty_folder in the source_path have different paths after converting
         # from WRAPP 1.1.2 on Windows and Linux because the temp directories are in different places. The stored
         # version is the Linux version, so normalize both instances to use the same canonical path.
@@ -350,6 +376,9 @@ async def assert_backwards_forwards_compatibility(
             old_instance_current_file: VersionedFileModelBase = await old_class.load(current_version_data_path)
             assert old_instance_current_file.format_version == file_version
             assert old_instance_old_file.format_version == file_version
+            # The current instance was normalized above; the old class keeps the stored (Linux) path of the empty
+            # folder files, which differs where the temp directory is elsewhere (Windows).
+            normalize_empty_folder_paths(old_instance_current_file)
 
             # Check that only new fields have been added, no field has been removed or modified
             with open(current_version_data_path, "r") as f:
@@ -364,10 +393,13 @@ async def assert_backwards_forwards_compatibility(
             assert all(
                 [p.report_type == "dictionary_item_added" for p in diff.affected_paths]
             ), f"Version {file_version} of {test_class.__name__} cannot be read and stored losslessly by current version {current_version}: {[p for p in diff.affected_paths if p.report_type != 'dictionary_item_added']}"
+            dropped = _paths_dropped_by(test_class, file_version)
+            # Compared as the values are written to a file: a snapshot class has enum types of its own, which are
+            # equal on disk.
             version_diff = DeepDiff(
-                old_instance_current_file.model_dump(),
-                current_instance_current_file.model_dump(),
-                exclude_regex_paths=["'format_version'"],
+                old_instance_current_file.model_dump(mode="json"),
+                current_instance_current_file.model_dump(mode="json"),
+                exclude_regex_paths=["'format_version'", *dropped],
             )
             assert (
                 version_diff == {}
@@ -413,7 +445,7 @@ async def assert_backwards_forwards_compatibility(
             if issubclass(old_class, VersionedFileModelBase):
                 with pytest.raises(
                     FailedCommand,
-                    match=f"Failed to load.*Failed to migrate.*version {_format_version_string(test_class, file_version)} using version {_format_version_string(test_class, current_version)} as input.*",
+                    match=f"Failed to load.*cannot read version {_format_version_string(test_class, current_version)}.*Only versions up to {test_class._format_version_major(file_version)}.X are supported",
                 ):
                     await old_class.load(current_version_data_path)
             else:

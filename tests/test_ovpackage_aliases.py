@@ -16,6 +16,7 @@
 import importlib
 
 import pytest
+from rich.text import Text
 
 import wrapp
 import wrapp.datastructures.ignore as ignore_module
@@ -135,3 +136,115 @@ async def test_wrappignore_remains_default_ignore_file(monkeypatch):
     assert evaluator is not None
     assert evaluator.is_ignored("/source/ignored.txt")
     assert not evaluator.is_ignored("/source/kept.txt")
+
+
+@pytest.fixture(params=["plain", "github-actions"])
+def cli_help_environment(request):
+    import os
+
+    # GitHub Actions makes Typer emit styling even when NO_COLOR is set.
+    return {
+        **os.environ,
+        "COLUMNS": "240",
+        "NO_COLOR": "1",
+        "TERM": "xterm-256color" if request.param == "github-actions" else "dumb",
+        "GITHUB_ACTIONS": "true" if request.param == "github-actions" else "",
+    }
+
+
+@pytest.mark.parametrize("executable,prefix", [("ovpackage", "OVPACKAGE_"), ("wrapp", "WRAPP_")])
+def test_cli_help_uses_invoked_environment_prefix_OMPE121589(executable, prefix, cli_help_environment):
+    import subprocess
+    import sys
+
+    code = "import sys; " f"sys.argv = [{executable!r}, 'create-patch', '--help']; " "from wrapp.cli import run; run()"
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env=cli_help_environment,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    output = Text.from_ansi(result.stdout).plain
+    assert prefix + "AUTH" in output
+    assert prefix + "LOG_FILE" in output
+    other_prefix = "WRAPP_" if prefix == "OVPACKAGE_" else "OVPACKAGE_"
+    assert other_prefix + "AUTH" not in output
+    assert "wrapp.log" in output
+    assert "--patch,--output" in output
+    assert "--json-logging" not in output  # This command does not expose it.
+
+
+def test_public_help_preserves_environment_alias_precedence_OMPE121589(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    legacy_log = tmp_path / "legacy.log"
+    public_log = tmp_path / "public.log"
+    env = {
+        **os.environ,
+        "WRAPP_LOG_FILE": str(legacy_log),
+        "OVPACKAGE_LOG_FILE": str(public_log),
+        "WRAPP_DISABLE_NUCLEUS": "True",
+        "WRAPP_DISABLE_AWS": "True",
+        "WRAPP_DISABLE_AZURE": "True",
+        "WRAPP_DISABLE_GCS": "True",
+        "WRAPP_DISABLE_HUGGINGFACE": "True",
+        "WRAPP_DISABLE_STORAGE_API": "True",
+    }
+    # Exercise a normal CLI process; inherited xdist worker IDs suffix log files.
+    env.pop("PYTEST_XDIST_WORKER", None)
+    code = "import sys; sys.argv=['ovpackage', 'version']; from wrapp.cli import run; run()"
+    result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    assert legacy_log.exists()
+    assert not public_log.exists()
+    legacy_log.unlink()
+    env.pop("WRAPP_LOG_FILE")
+    result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    assert public_log.exists()
+    assert not legacy_log.exists()
+
+
+def test_public_new_help_example_uses_public_executable_OMPE121589(tmp_path, cli_help_environment):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    env = cli_help_environment.copy()
+    code = "import sys; sys.argv=['ovpackage', 'new', '--help']; from wrapp.cli import run; run()"
+    result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    output = Text.from_ansi(result.stdout).plain
+    assert "ovpackage new vegetation_assets 1.0.0 ./asset_library/vegetation" in output
+    assert "wrapp new" not in output
+    assert "omniverse://localhost" not in output
+    assert ".<package>.wrapp" in output
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+    for backend in ("NUCLEUS", "AWS", "AZURE", "GCS", "STORAGE_API", "HUGGINGFACE"):
+        env[f"WRAPP_DISABLE_{backend}"] = "True"
+    example = "ovpackage new vegetation_assets 1.0.0 ./asset_library/vegetation"
+    code = f"import sys; sys.argv={example.split()!r}; from wrapp.cli import run; run()"
+    result = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "asset_library/vegetation/.vegetation_assets.wrapp").is_file()
+
+
+def test_public_help_preserves_metadata_and_compatibility_imports_OMPE121589():
+    from typer.core import TyperCommand
+
+    from wrapp.cli import _public_help
+
+    command = TyperCommand(
+        "new",
+        help="wrapp new assets 1 ./assets\nfrom wrapp import new\nimport wrapp\nMetadata is .assets.wrapp; log is wrapp.log",
+    )
+    _public_help(command, ("new", "import"))
+    assert "ovpackage new assets" in command.help
+    assert "from wrapp import new" in command.help
+    assert "import wrapp" in command.help
+    assert ".assets.wrapp" in command.help
+    assert "wrapp.log" in command.help

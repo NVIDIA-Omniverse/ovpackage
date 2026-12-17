@@ -16,6 +16,7 @@
 import json
 import logging
 import os
+import posixpath
 import shutil
 import tarfile
 from copy import deepcopy
@@ -24,6 +25,10 @@ from typing import (
     List,
     Optional,
     Tuple,
+)
+from urllib.parse import (
+    unquote,
+    urlsplit,
 )
 
 import typer
@@ -90,6 +95,7 @@ from wrapp.utils.coro import (
     force_wrapp_thread,
 )
 from wrapp.utils.ensure_scheduler import ensure_scheduler
+from wrapp.utils.path_safety import require_safe_destination_paths
 from wrapp.utils.storage import (
     Result,
     wrapp_copy_address_optimized,
@@ -102,6 +108,7 @@ from wrapp.utils.temp_file_manager import TempFileManager
 from wrapp.utils.utils import (
     FailedCommand,
     StorageOperationError,
+    is_windows_path,
     join_url_path,
     validate_non_empty_string,
 )
@@ -257,7 +264,7 @@ async def import_package(
     :param repository: URL of the repository to write the package to (excluding the .packages directory)
     :param overwrite: Set this to allow overwriting an existing package. Note this might leave extra files in the repository.
     :param strip_source: When True, clear the source and repository provenance fields in the imported .wrapp file so internal addresses are not published. Mutually exclusive with canonical_source.
-    :param canonical_source: When set, record this canonical base URL as the source/repository provenance instead of the internal address. Mutually exclusive with strip_source.
+    :param canonical_source: When set, record this nonempty canonical base path or URL as the source/repository provenance instead of the internal address. Mutually exclusive with strip_source.
     :param context: Global configuration parameters
     :param scheduler: Optionally pre-constructed SchedulerContext. When calling many functions in a row make sure to pre-construct the scheduler.
 
@@ -269,7 +276,9 @@ async def import_package(
 
     if scheduler is None:
         raise RuntimeError("No scheduler present and ensure_scheduler malfunctioned, program error!")
-    if strip_source and canonical_source:
+    if canonical_source is not None:
+        validate_non_empty_string("canonical_source", canonical_source)
+    if strip_source and canonical_source is not None:
         raise FailedCommand("Use either --strip-source or --canonical-source, not both.")
     logger.info(f"Opening tar {package_file}...")
     # Task structure:
@@ -282,41 +291,58 @@ async def import_package(
         package_standard_metadata = read_package_standard_metadata_from_package(tar)
 
         repo_object = Repository(repo_url=repository)
-        target_url = repo_object.package_url(package_setup.name, package_setup.version)
-        if not overwrite and await wrapp_url_exists(target_url):
-            raise FailedCommand(f"target package {target_url} already exists and --overwrite is not specified")
-
         if package_setup.catalog is None:
             raise FailedCommand("package catalog is empty, nothing to import!")
-        else:
-            stripped_package = deepcopy(package_setup)
-            if stripped_package.catalog is None:
-                raise RuntimeError("Catalog is None, should be copy of non-none catalog")
-            stripped_package.catalog.items = [
-                item for item in stripped_package.catalog.items if not is_package_standard_sidecar_path(item.relative_path)
-            ]
-            raise_if_case_insensitive_path_conflicts(stripped_package.catalog, target_url)
+        target_url = repo_object.package_url(package_setup.name, package_setup.version)
+        package_path = f".packages/{package_setup.name}/{package_setup.version}"
+        if not is_windows_path(target_url) and (parsed_target := urlsplit(target_url)).scheme:
+            # Repository URLs already interpret percent escapes in package names and versions.
+            # Validate the decoded components used by storage while keeping the existing address.
+            decoded_parts = [unquote(part, errors="surrogateescape") for part in package_path.split("/")]
+            if not parsed_target.path.endswith(f"/{package_path}") or any("/" in part for part in decoded_parts):
+                raise FailedCommand(f"Unsafe package directory {package_path!r}")
+            package_path = "/".join(decoded_parts)
+        destination_paths = [item.relative_path for item in package_setup.catalog.items]
+        catalog_path = package_catalog_in_tar.path
+        destination_paths.append(catalog_path)
+        sidecar_directory = posixpath.dirname(catalog_path)
+        if package_standard_definition_seed is not None:
+            destination_paths.append(posixpath.join(sidecar_directory, PACKAGE_STANDARD_DEFINITION_FILENAME))
+        destination_paths.extend(
+            posixpath.join(sidecar_directory, PACKAGE_STANDARD_METADATA_FOLDER, path) for path in package_standard_metadata
+        )
+        await require_safe_destination_paths(repo_object.base_url(), destination_paths, subdirectory=package_path)
 
-            # Now loop the catalog content.
-            # Concurrency is bounded by TempFileManager's capacity limits
-            # (max_files / max_bytes), which replace the previous manual semaphore
-            # and TemporaryDirectory.
-            async with scheduler.parent_task_node().create_task_group_node(
-                f"Uploading {len(stripped_package.catalog.items)} files"
-            ) as task_group:
-                for item in stripped_package.catalog.items:
-                    task_group.create_task(
-                        upload_task(
-                            context,
-                            scheduler.get_parameters().progress_report,
-                            tar,
-                            item,
-                            target_url,
-                            package_file,
-                            stripped_package.catalog,
-                        ),
-                        name="Upload",
-                    )
+        if not overwrite and await wrapp_url_exists(target_url):
+            raise FailedCommand(f"target package {target_url} already exists and --overwrite is not specified")
+        stripped_package = deepcopy(package_setup)
+        if stripped_package.catalog is None:
+            raise RuntimeError("Catalog is None, should be copy of non-none catalog")
+        stripped_package.catalog.items = [
+            item for item in stripped_package.catalog.items if not is_package_standard_sidecar_path(item.relative_path)
+        ]
+        raise_if_case_insensitive_path_conflicts(stripped_package.catalog, target_url)
+
+        # Now loop the catalog content.
+        # Concurrency is bounded by TempFileManager's capacity limits
+        # (max_files / max_bytes), which replace the previous manual semaphore
+        # and TemporaryDirectory.
+        async with scheduler.parent_task_node().create_task_group_node(
+            f"Uploading {len(stripped_package.catalog.items)} files"
+        ) as task_group:
+            for item in stripped_package.catalog.items:
+                task_group.create_task(
+                    upload_task(
+                        context,
+                        scheduler.get_parameters().progress_report,
+                        tar,
+                        item,
+                        target_url,
+                        package_file,
+                        stripped_package.catalog,
+                    ),
+                    name="Upload",
+                )
 
         # Lastly, the wrapp file itself. As we import, we strip the additional storage_path info from the catalog before uploading
         # and update the catalog to have the source_path point to the new location
@@ -327,12 +353,13 @@ async def import_package(
             context=context,
             scheduler=scheduler.create_sub_context_and_node(f"Create catalog for '{package_setup.name}' '{package_setup.version}'"),
         )
+        stripped_package.catalog.root = imported_files_catalog.root
         stripped_package.catalog.storage_map = None
         not_updated = stripped_package.catalog._update_source_paths(imported_files_catalog)
         if len(not_updated) != 1:
             for item in not_updated:
                 logger.warning(f"Could not update source_path of item '{item.relative_path}', missing in import destination")
-        upload_path = join_url_path(target_url, package_catalog_in_tar.path)
+        upload_path = join_url_path(target_url, catalog_path)
         # Carry whatever package-standard sidecars the archive contains, verbatim. The import trusts the
         # archive's .wrapp catalog and content hashes without re-validation, so the sidecars are trusted the
         # same way: no license, dependency, or schema gating, and no regeneration or re-hashing.

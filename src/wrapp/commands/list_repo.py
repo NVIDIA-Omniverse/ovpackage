@@ -35,6 +35,10 @@ from wrapp.datastructures.command_context import (
     context_from_params,
     log_exception_and_raise_exit,
 )
+from wrapp.datastructures.inspection_output import (
+    RepositoryListOutput,
+    RepositoryPackageEntry,
+)
 from wrapp.options import (
     AuthOption,
     DebugLevelFlag,
@@ -42,6 +46,7 @@ from wrapp.options import (
     JobsNumber,
     LogFileOption,
     ProgressReportOptionOff,
+    RepoOutputFormat,
     StatsFlag,
     TimeFlag,
     VerboseFlag,
@@ -79,6 +84,9 @@ logger = logging.getLogger("omni.wrapp")
 @async_typer
 async def list_repo_command(
     repository: str = typer.Argument(..., help="repository to list packages (URL without the .packages folder)"),
+    output_format: RepoOutputFormat = typer.Option(
+        RepoOutputFormat.normal, "--output-format", "--of", case_sensitive=False, help="Output format; JSON writes data only to stdout"
+    ),
     auth: Optional[List[str]] = AuthOption,
     interactive_auth: bool = InteractiveAuthFlag,
     progress_report: ProgressReportVerbosity = ProgressReportOptionOff,
@@ -96,6 +104,12 @@ async def list_repo_command(
     try:
         async with WrappSchedulerCLI(params=scheduling_params) as scheduler:
             versions = await list_repo(repository, scheduler=scheduler)
+            if output_format == RepoOutputFormat.json:
+                output = RepositoryListOutput(
+                    packages=[RepositoryPackageEntry(package_url=url, versions=sorted(items)) for url, items in versions]
+                )
+                print(output.model_dump_json())
+                return
             for version in versions:
                 print(f"{version[0]}: {', '.join(version[1])}")
     except FailedCommand as e:

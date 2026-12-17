@@ -182,6 +182,7 @@ _MD_PB2 = {"v1alpha": md_pb2_v1alpha}
 _MD_GRPC = {"v1alpha": md_grpc_v1alpha}
 
 NUCLEUS_HASH_METADATA_KEY = "nv-omniverse-nucleus-hash"
+_CLIENTLIB_NUCLEUS_HASH_METADATA_KEY = "hash_sha-256-flat-1m"
 
 _OPENID_REDIRECT_URL = "http://127.0.0.1:35101/openid"
 _OPENID_REDIRECT_HOST = "127.0.0.1"
@@ -819,6 +820,7 @@ class StorageAPIStorageGRPC(StorageAPIStorage):
         self._client_credentials: Dict[str, StorageAPIClientCredentialsAuthInfo] = {}
         self._auth_state = _StorageAPIAuthState()
         self._auth_lock = asyncio.Lock()
+        self._initialization_lock = asyncio.Lock()
         self._service_version_overrides = self._parse_service_version_overrides()
         self._enable_range_download = self._parse_bool_env(
             _ENABLE_RANGE_DOWNLOAD_ENV_VAR,
@@ -1183,25 +1185,35 @@ class StorageAPIStorageGRPC(StorageAPIStorage):
 
     async def _ensure_grpc_stubs(self):
         """Ensure gRPC channel and stubs are initialized within an async context."""
-        if self._channel is None:
-            if self._discovery_url:
-                logger.debug(f"StorageAPI[{self._name}]: discovering gRPC endpoint via {self._discovery_url}")
-                self._endpoint = await self._discover_storage_endpoint()
-                logger.debug(f"StorageAPI[{self._name}]: discovered gRPC endpoint: {self._endpoint}")
-            logger.debug(f"StorageAPI[{self._name}]: creating gRPC channel to {self._endpoint}")
-            channel = self._create_grpc_channel(self._endpoint)
-            self._channel = channel
-            try:
-                await self._negotiate_versions()
-                if not await self._fetch_routes():
-                    await self._fetch_top_level_addresses()
-                # Apply wrapp.toml route override last so the server's
-                # response is logged for diagnostics before being shadowed.
-                self._apply_config_route_overrides_to_scope()
-            except grpc.RpcError as e:
-                await channel.close()
-                self._channel = None
-                raise StorageOperationError(f"Failed to connect to Storage API gRPC endpoint {self._endpoint}: {e.details()}") from e
+        async with self._initialization_lock:
+            if self._channel is None:
+                if self._discovery_url:
+                    logger.debug(f"StorageAPI[{self._name}]: discovering gRPC endpoint via {self._discovery_url}")
+                    self._endpoint = await self._discover_storage_endpoint()
+                    logger.debug(f"StorageAPI[{self._name}]: discovered gRPC endpoint: {self._endpoint}")
+                logger.debug(f"StorageAPI[{self._name}]: creating gRPC channel to {self._endpoint}")
+                channel = self._create_grpc_channel(self._endpoint)
+                self._channel = channel
+                try:
+                    await self._negotiate_versions()
+                    if not await self._fetch_routes():
+                        await self._fetch_top_level_addresses()
+                    # Apply configured address routes after fetching the server's identity routes.
+                    self._apply_config_route_overrides_to_scope()
+                except BaseException as error:
+                    self._channel = None
+                    self._identity_route_regexes = None
+                    self._identity_top_level_addresses = None
+                    await channel.close()
+                    if isinstance(error, grpc.RpcError):
+                        raise StorageOperationError(
+                            f"Failed to connect to Storage API gRPC endpoint {self._endpoint}: {error.details()}"
+                        ) from error
+                    raise
+
+    async def initialize_resource_identity_routes(self) -> None:
+        """Complete discovery and negotiation before the Router selects an identity owner."""
+        await self._ensure_grpc_stubs()
 
     async def _negotiate_versions(self):
         """Discover which API versions the server supports and select the best per service.
@@ -2078,6 +2090,9 @@ class StorageAPIStorageGRPC(StorageAPIStorage):
         u = url.rstrip("/")
         return any(u == tla or u.startswith(tla + "/") for tla in self._top_level_addresses)
 
+    def has_known_resource_identity_scope(self) -> bool:
+        return self._identity_route_regexes is not None or self._identity_top_level_addresses is not None
+
     def can_handle_resource_identity(self, resource_identity: SerializedResourceIdentity) -> bool:
         if not resource_identity:
             return False
@@ -2087,6 +2102,14 @@ class StorageAPIStorageGRPC(StorageAPIStorage):
             identity = resource_identity.rstrip("/")
             return any(identity == tla or identity.startswith(tla + "/") for tla in self._identity_top_level_addresses)
         return False
+
+    async def resource_version_for_reference(
+        self, resource_identity: SerializedResourceIdentity, *, expected_hash: Optional[str] = None
+    ) -> str:
+        # FileObject ResourceIdentity is the protocol's opaque version selector
+        # (also exposed as StorageAPIListEntry.version). Successful Read(identity)
+        # must be verified before publication, never replaced by ReadFromAddress.
+        return StorageAPIResourceIdentity.from_string(resource_identity).encoded_identity
 
     def backend_throttlers(self) -> list[TaskThrottler]:
         return [self._throttler_roundtrip, self._throttler_networkdata, self._throttler_serverdata]
@@ -2406,13 +2429,14 @@ class StorageAPIStorageGRPC(StorageAPIStorage):
         return True
 
     async def _get_nucleus_hash(self, resource_address: str) -> Optional[str]:
-        """Retrieve the stored nucleus hash for a resource via the Metadata API.
+        """Read the legacy WRAPP hash on a mutable resource address.
 
-        Returns None when the Metadata service is unavailable, the key does not
-        exist, or the call fails for any other reason.
+        Only head observations may use this fallback. Callers associating the
+        hash with a captured identity must recheck head via _get_nucleus_hash_for_head.
+        Returns None when the Metadata service/key is unavailable or the RPC fails.
         """
         return await self._get_nucleus_hash_for_metadata_uri(
-            _encode_resource_address_for_storage_service(resource_address), resource_address
+            _encode_resource_address_for_storage_service(resource_address), resource_address, include_clientlib_hash=False
         )
 
     async def _get_nucleus_hash_for_identity(self, resource_identity: str) -> Optional[str]:
@@ -2420,23 +2444,65 @@ class StorageAPIStorageGRPC(StorageAPIStorage):
 
         return await self._get_nucleus_hash_for_metadata_uri(resource_identity, repr(resource_identity))
 
-    async def _get_nucleus_hash_for_metadata_uri(self, metadata_uri: str, op_label: str) -> Optional[str]:
+    async def _get_nucleus_hash_for_head(self, resource_address: str, resource_identity: Optional[str]) -> Optional[str]:
+        """Prefer identity metadata; accept legacy address metadata only for the same head.
+
+        This is for head observations, not explicit checkpoint reads. The legacy
+        hash is an advisory cache: the recheck detects concurrent head changes,
+        but cannot detect a hash already left stale by another writer.
+        """
+        if resource_identity:
+            identity_hash = await self._get_nucleus_hash_for_identity(resource_identity)
+            if identity_hash:
+                return identity_hash
+        legacy_hash = await self._get_nucleus_hash(resource_address)
+        if legacy_hash and resource_identity:
+            try:
+                current_head = await self._run_read_grpc_with_retries(
+                    resource_address,
+                    self._fileobject_api.Stat,
+                    self._fileobject_msgs.StatRequest(resource_address=_encode_resource_address_for_storage_service(resource_address)),
+                )
+            except grpc.RpcError as error:
+                logger.debug("Discarding legacy address hash for %s: head recheck failed: %s", resource_address, error)
+                return None
+            if self._resource_info_identity(current_head) != resource_identity:
+                logger.debug("Discarding legacy address hash for %s: head identity changed", resource_address)
+                return None
+        return legacy_hash
+
+    async def _get_nucleus_hash_for_metadata_uri(
+        self, metadata_uri: str, op_label: str, *, include_clientlib_hash: bool = True
+    ) -> Optional[str]:
         if not self._metadata_api or not self._metadata_msgs:
             return None
         Stats.get().increment(StatType.GET_METADATA_ASYNC)
+        metadata_keys = [NUCLEUS_HASH_METADATA_KEY]
+        if include_clientlib_hash:
+            metadata_keys.append(_CLIENTLIB_NUCLEUS_HASH_METADATA_KEY)
         try:
             response = await self._run_metadata_grpc_with_retries(
                 op_label,
                 self._metadata_api.GetMetadata,
                 self._metadata_msgs.GetMetadataRequest(
                     uri=metadata_uri,
-                    user_metadata_keys=[NUCLEUS_HASH_METADATA_KEY],
+                    user_metadata_keys=metadata_keys,
                 ),
             )
+            hashes: Dict[str, str] = {}
             entry = response.user_metadata.get(NUCLEUS_HASH_METADATA_KEY)
-            if entry and entry.value.HasField("string_value"):
-                return entry.value.string_value
-            return None
+            if entry and entry.value.HasField("string_value") and entry.value.string_value:
+                hashes[NUCLEUS_HASH_METADATA_KEY] = entry.value.string_value
+
+            # Clientlib stores the same 1 MiB flat SHA-256 digest as raw hex.
+            entry = response.user_metadata.get(_CLIENTLIB_NUCLEUS_HASH_METADATA_KEY)
+            if include_clientlib_hash and entry and entry.value.HasField("string_value") and entry.value.string_value:
+                hashes[_CLIENTLIB_NUCLEUS_HASH_METADATA_KEY] = f"sha-256-flat;1048576;{entry.value.string_value}"
+
+            if len(set(hashes.values())) > 1:
+                details = ", ".join(f"{key}={value!r}" for key, value in hashes.items())
+                raise StorageOperationError(f"Conflicting Nucleus hash metadata for {op_label}: {details}")
+            return next(iter(hashes.values()), None)
         except grpc.RpcError as e:
             if e.code() in (grpc.StatusCode.NOT_FOUND, grpc.StatusCode.UNIMPLEMENTED):
                 return None
@@ -2444,7 +2510,7 @@ class StorageAPIStorageGRPC(StorageAPIStorage):
             return None
 
     async def _set_nucleus_hash_for_identity(self, resource_identity: str, nucleus_hash: str) -> None:
-        """Store a hash on the exact Storage API identity."""
+        """Store a clientlib-compatible hash on the exact Storage API identity."""
 
         await self._set_nucleus_hash_for_metadata_uri(resource_identity, repr(resource_identity), nucleus_hash)
 
@@ -2458,8 +2524,8 @@ class StorageAPIStorageGRPC(StorageAPIStorage):
                 self._metadata_api.UpdateMetadata,
                 self._metadata_msgs.UpdateMetadataRequest(
                     uri=metadata_uri,
-                    user_metadata_key=NUCLEUS_HASH_METADATA_KEY,
-                    user_metadata=Value(string_value=nucleus_hash),
+                    user_metadata_key=_CLIENTLIB_NUCLEUS_HASH_METADATA_KEY,
+                    user_metadata=Value(string_value=nucleus_hash.removeprefix("sha-256-flat;1048576;")),
                 ),
             )
         except grpc.RpcError as e:
@@ -2471,7 +2537,7 @@ class StorageAPIStorageGRPC(StorageAPIStorage):
         await self._delete_nucleus_hash_for_metadata_uri(resource_identity, repr(resource_identity))
 
     async def _delete_nucleus_hash_for_metadata_uri(self, metadata_uri: str, op_label: str) -> None:
-        """Remove any stored nucleus hash via the Metadata API (best-effort).
+        """Remove both supported identity hash fields via the Metadata API (best-effort).
 
         Used when an upload cannot provide a trustworthy hash: on overwrite the
         destination may still carry the previous object's hash, which must not
@@ -2479,20 +2545,22 @@ class StorageAPIStorageGRPC(StorageAPIStorage):
         """
         if not self._metadata_api or not self._metadata_msgs:
             return
-        Stats.get().increment(StatType.DELETE_METADATA_ASYNC)
-        try:
-            await self._run_metadata_grpc_with_retries(
-                op_label,
-                self._metadata_api.DeleteMetadata,
-                self._metadata_msgs.DeleteMetadataRequest(
-                    uri=metadata_uri,
-                    user_metadata_key=NUCLEUS_HASH_METADATA_KEY,
-                ),
-            )
-        except grpc.RpcError as e:
-            if e.code() in (grpc.StatusCode.NOT_FOUND, grpc.StatusCode.UNIMPLEMENTED):
+        for metadata_key in (_CLIENTLIB_NUCLEUS_HASH_METADATA_KEY, NUCLEUS_HASH_METADATA_KEY):
+            Stats.get().increment(StatType.DELETE_METADATA_ASYNC)
+            try:
+                await self._run_metadata_grpc_with_retries(
+                    op_label,
+                    self._metadata_api.DeleteMetadata,
+                    self._metadata_msgs.DeleteMetadataRequest(
+                        uri=metadata_uri,
+                        user_metadata_key=metadata_key,
+                    ),
+                )
+            except grpc.RpcError as e:
+                if e.code() in (grpc.StatusCode.NOT_FOUND, grpc.StatusCode.UNIMPLEMENTED):
+                    continue
+                logger.warning("Failed to delete nucleus hash metadata for %s (key %s): %s", op_label, metadata_key, e)
                 return
-            logger.warning("Failed to delete nucleus hash metadata for %s: %s", op_label, e)
 
     @property
     def has_metadata_support(self) -> bool:
@@ -2542,9 +2610,10 @@ class StorageAPIStorageGRPC(StorageAPIStorage):
             raise TypeError("Can only generate ResourceIdentity for StorageAPI list entries")
         if item._resource_identity:
             if not item.nucleus_hash:
-                identity_hash = await self._get_nucleus_hash_for_identity(item._resource_identity)
-                if identity_hash:
-                    item.nucleus_hash = identity_hash
+                resource_address = await self._sanitize_address_for_storage_service(file_url)
+                head_hash = await self._get_nucleus_hash_for_head(resource_address, item._resource_identity)
+                if head_hash:
+                    item.nucleus_hash = head_hash
             return file_url, relative_url, StorageAPIResourceIdentity(item._resource_identity)
         # AddressInfo protos from Enumerate do not carry identities. Most
         # list_file_tree callers receive entries already classified and
@@ -2574,11 +2643,7 @@ class StorageAPIStorageGRPC(StorageAPIStorage):
                 self._fileobject_msgs.StatRequest(resource_address=_encode_resource_address_for_storage_service(resource_address)),
             )
             entry = StorageAPIListEntry.from_resource_info(url, response.resource_info)
-            nucleus_hash = (
-                await self._get_nucleus_hash_for_identity(entry._resource_identity)
-                if entry._resource_identity
-                else await self._get_nucleus_hash(resource_address)
-            )
+            nucleus_hash = await self._get_nucleus_hash_for_head(resource_address, entry._resource_identity)
             if nucleus_hash:
                 entry.nucleus_hash = nucleus_hash
             return Result.OK, entry
@@ -2781,6 +2846,8 @@ class StorageAPIStorageGRPC(StorageAPIStorage):
             except grpc.RpcError as e:
                 if await self._sleep_before_grpc_stream_retry(resource_address, "list_directory", attempt, max_attempts, e):
                     continue
+                if e.code() == grpc.StatusCode.NOT_FOUND:
+                    raise StorageOperationError(f"Error calling list_directory: {str(e)}", Result.ERROR_NOT_FOUND) from e
                 raise StorageOperationError(f"Error calling list_directory: {str(e)}") from e
         raise AssertionError("list_directory retry loop exited without returning or raising")
 
@@ -2894,7 +2961,11 @@ class StorageAPIStorageGRPC(StorageAPIStorage):
         else:
             source_identity_token = resource_identity
         source_identity = self._fileobject_types.ResourceIdentity(encoded_identity=source_identity_token)
-        source_hash = await self._get_nucleus_hash_for_identity(source_identity_token)
+        source_hash = (
+            await self._get_nucleus_hash_for_head(src_resource_address, source_identity_token)
+            if resource_identity is None
+            else await self._get_nucleus_hash_for_identity(source_identity_token)
+        )
         if destination_previous_identity is not None:
             request = self._fileobject_msgs.CopyRequest(
                 source_resource_identity=source_identity,
@@ -3254,6 +3325,8 @@ class StorageAPIStorageGRPC(StorageAPIStorage):
                 lambda: self._read_file_content_once(file_url, resource_address),
             )
         except grpc.RpcError as e:
+            if e.code() == grpc.StatusCode.NOT_FOUND:
+                return Result.ERROR_NOT_FOUND, b""
             raise StorageOperationError(f"Error calling read: {str(e)}") from e
 
     async def _read_file_content_once(self, file_url: str, resource_address: str) -> Tuple[Result, bytes]:
@@ -3734,56 +3807,55 @@ class StorageAPIStorageGRPC(StorageAPIStorage):
                     f"Cannot upload multipart upload, allowed part_number calculated as {total_part_count} exceeds maximum part number {parameters.maximum_parts_number}, need to change default buffer size"
                 )
 
-        try:
-            # Build a list of redirect URLs to upload the parts to. The first we got from the CreateMultipartUploadResponse
-            redirects = [parameters.first_part_write_redirect]
-            if total_part_count > 1:
-                # We need more than one part, generate the additional upload URLs via a server roundtrip
-                response = await self._run_grpc(
-                    self._throttler_roundtrip,
-                    self._fileobject_api.UploadPart,
-                    self._fileobject_msgs.UploadPartRequest(
-                        upload_id=parameters.upload_id,
-                        destination_resource_address=_encode_resource_address_for_storage_service(resource_address),
-                        part_number=1,  # Part number 0 has already been delivered by the first CreateMultipartUploadReponse
-                        part_count=total_part_count - 1,
-                    ),
-                )
-                redirects.extend(response.part_write_redirects)
-
-            completed_parts = []
-            for part_number in range(total_part_count):
-                # Each part is a bounded view of the source; the part's bytes are read
-                # from disk only inside _write_via_redirect's throttled request, so at
-                # most part_size bytes per held slot are in memory (OMPE-74369). Parts
-                # are uploaded in order, so the shared hasher sees the sent bytes in
-                # file order.
-                part_source = source.slice(part_number * part_size, part_size)
-                upload_response = await self._write_via_redirect(redirects[part_number], part_source, sent_hasher)
-                if not (200 <= upload_response.status < 300):
-                    raise StorageOperationError(f"Got unexpected response from part upload: {upload_response.status}")
-                return_headers = []
-                for requested_header in redirects[part_number].completion_header_names:
-                    if requested_header in upload_response.headers:
-                        return_headers.append(
-                            self._fileobject_types.Header(name=requested_header, value=upload_response.headers[requested_header])
-                        )
-                    else:
-                        raise StorageOperationError(f"Part upload response missing required return header: '{requested_header}'")
-                completed_parts.append(self._fileobject_msgs.CompletedUploadPart(part_number=part_number, headers=return_headers))
-
-            completion = await self._run_grpc(
+        # Let gRPC failures reach _write_source_content, which retries the whole
+        # upload with a fresh multipart session and hasher when appropriate.
+        # Build a list of redirect URLs to upload the parts to. The first we got from the CreateMultipartUploadResponse
+        redirects = [parameters.first_part_write_redirect]
+        if total_part_count > 1:
+            # We need more than one part, generate the additional upload URLs via a server roundtrip
+            response = await self._run_grpc(
                 self._throttler_roundtrip,
-                self._fileobject_api.CompleteMultipartUpload,
-                self._fileobject_msgs.CompleteMultipartUploadRequest(
+                self._fileobject_api.UploadPart,
+                self._fileobject_msgs.UploadPartRequest(
                     upload_id=parameters.upload_id,
                     destination_resource_address=_encode_resource_address_for_storage_service(resource_address),
-                    parts=completed_parts,
+                    part_number=1,  # Part number 0 has already been delivered by the first CreateMultipartUploadReponse
+                    part_count=total_part_count - 1,
                 ),
             )
-            return Result.OK, self._resource_info_identity(completion)
-        except grpc.RpcError as e:
-            raise StorageOperationError(f"Error calling MultipartUpload Write: {str(e)}")
+            redirects.extend(response.part_write_redirects)
+
+        completed_parts = []
+        for part_number in range(total_part_count):
+            # Each part is a bounded view of the source; the part's bytes are read
+            # from disk only inside _write_via_redirect's throttled request, so at
+            # most part_size bytes per held slot are in memory (OMPE-74369). Parts
+            # are uploaded in order, so the shared hasher sees the sent bytes in
+            # file order.
+            part_source = source.slice(part_number * part_size, part_size)
+            upload_response = await self._write_via_redirect(redirects[part_number], part_source, sent_hasher)
+            if not (200 <= upload_response.status < 300):
+                raise StorageOperationError(f"Got unexpected response from part upload: {upload_response.status}")
+            return_headers = []
+            for requested_header in redirects[part_number].completion_header_names:
+                if requested_header in upload_response.headers:
+                    return_headers.append(
+                        self._fileobject_types.Header(name=requested_header, value=upload_response.headers[requested_header])
+                    )
+                else:
+                    raise StorageOperationError(f"Part upload response missing required return header: '{requested_header}'")
+            completed_parts.append(self._fileobject_msgs.CompletedUploadPart(part_number=part_number, headers=return_headers))
+
+        completion = await self._run_grpc(
+            self._throttler_roundtrip,
+            self._fileobject_api.CompleteMultipartUpload,
+            self._fileobject_msgs.CompleteMultipartUploadRequest(
+                upload_id=parameters.upload_id,
+                destination_resource_address=_encode_resource_address_for_storage_service(resource_address),
+                parts=completed_parts,
+            ),
+        )
+        return Result.OK, self._resource_info_identity(completion)
 
     def _upload_method_to_string(self, value) -> str:
         assert self._fileobject_msgs is not None

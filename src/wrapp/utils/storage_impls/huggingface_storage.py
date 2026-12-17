@@ -68,12 +68,17 @@ try:
         RepoFile,
         RepoFolder,
         hf_hub_download,
+        hf_hub_url,
     )
     from huggingface_hub.errors import (
         EntryNotFoundError,
         GatedRepoError,
         RepositoryNotFoundError,
         RevisionNotFoundError,
+    )
+    from huggingface_hub.utils import (
+        build_hf_headers,
+        get_session,
     )
 except ImportError as e:
     HfApi = None  # type: ignore[assignment]
@@ -125,6 +130,13 @@ def parse_huggingface_url(url: str) -> ParsedHuggingFaceUrl:
     if parsed.scheme != "hf" or parsed.netloc != HF_DATASET_URL_NETLOC:
         raise ValueError(f"Not a Hugging Face dataset URL: {url}")
 
+    # urlparse gives empty and absent queries the same value.
+    if "?" in url.partition("#")[0]:
+        raise ValueError(
+            "Hugging Face URLs pin revisions in the path (hf://datasets/<owner>/<repo>@<revision>/<path>); "
+            f"query parameters such as '?revision=' are not supported: {url}"
+        )
+
     parts = [unquote(p) for p in parsed.path.strip("/").split("/") if p]
     if len(parts) < 2:
         raise ValueError(f"Hugging Face dataset URLs must be of the form hf://datasets/<owner>/<repo>/<path>: {url}")
@@ -144,7 +156,8 @@ def parse_huggingface_url(url: str) -> ParsedHuggingFaceUrl:
 
 def is_huggingface_url(url: str) -> bool:
     try:
-        parse_huggingface_url(url)
+        # Route query-bearing dataset URLs here so operations can report the validation error.
+        parse_huggingface_url(url.partition("?")[0])
         return True
     except ValueError:
         return False
@@ -541,6 +554,39 @@ class HuggingFaceStorage(StorageInterface):
     async def create_with_hash(self, copy_target: str, storage_hash: str, overwrite: bool) -> Result:
         return Result.ERROR_NOT_SUPPORTED
 
+    async def resource_version_for_reference(
+        self, resource_identity: SerializedResourceIdentity, *, expected_hash: Optional[str] = None
+    ) -> str:
+        parsed = parse_huggingface_url(resource_identity)
+        revision = parsed.revision
+        if not revision or len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
+            raise ValueError("Hugging Face reference publication requires an immutable commit SHA")
+        # A cached snapshot proves the bytes, but not current access to the file.
+        # Force the SDK to retrieve the commit-qualified file before publication;
+        # ordinary address/identity reads retain their existing cache behavior.
+        try:
+            path = await self._download_hub_file(parsed, force_download=True)
+            if os.path.getsize(path) == 0:
+                # Hub's downloader skips GET when expected_size is zero, even
+                # with force_download. HEAD alone does not prove read access.
+                await self._throttler_networkdata.run(_run_sync_in_executor(lambda: self._read_empty_reference(parsed)))
+        except Exception as error:
+            # Hub can wrap HTTP failures in ValueError. Log the server failure
+            # and preserve the complete exception chain for the Python caller.
+            cause = error.__cause__ if isinstance(error.__cause__, Exception) else error
+            self._handle_result_exception(cause, resource_identity)
+            raise
+        return revision
+
+    def _read_empty_reference(self, parsed: ParsedHuggingFaceUrl) -> None:
+        token, endpoint = self._credentials_for(parsed.server_url)
+        url = hf_hub_url(parsed.repo_id, parsed.path_in_repo, repo_type=HF_DATASET_REPO_TYPE, revision=parsed.revision, endpoint=endpoint)
+        with get_session().stream("GET", url, headers=build_hf_headers(token=token), follow_redirects=True, timeout=30) as response:
+            response.raise_for_status()
+            for chunk in response.iter_bytes():
+                if chunk:
+                    raise StorageOperationError(f"Pinned empty Hugging Face file returned nonempty content: {url}")
+
     async def _validate_resource_identity(self, resource_identity: SerializedResourceIdentity) -> Result:
         try:
             parsed = parse_huggingface_url(resource_identity)
@@ -595,26 +641,30 @@ class HuggingFaceStorage(StorageInterface):
         finally:
             local_file.close()
 
+    async def _download_hub_file(self, parsed: ParsedHuggingFaceUrl, *, download: bool = True, force_download: bool = False) -> str:
+        token, endpoint = self._credentials_for(parsed.server_url)
+
+        def _download() -> str:
+            assert hf_hub_download is not None
+            return hf_hub_download(
+                repo_id=parsed.repo_id,
+                filename=parsed.path_in_repo,
+                repo_type=HF_DATASET_REPO_TYPE,
+                revision=parsed.revision,
+                token=token,
+                endpoint=endpoint,
+                local_files_only=not download,
+                force_download=force_download,
+            )
+
+        return await self._throttler_networkdata.run(_run_sync_in_executor(_download))
+
     async def get_cached_file_async(self, file_url: str, download: bool = True) -> Tuple[Result, Optional[LocalReadOnlyFile]]:
         try:
             parsed = parse_huggingface_url(file_url)
             if not parsed.path_in_repo or file_url.endswith("/"):
                 return Result.ERROR_WRONG_TYPE, None
-            token, endpoint = self._credentials_for(parsed.server_url)
-
-            def _download() -> str:
-                assert hf_hub_download is not None
-                return hf_hub_download(
-                    repo_id=parsed.repo_id,
-                    filename=parsed.path_in_repo,
-                    repo_type=HF_DATASET_REPO_TYPE,
-                    revision=parsed.revision,
-                    token=token,
-                    endpoint=endpoint,
-                    local_files_only=not download,
-                )
-
-            local_path = await self._throttler_networkdata.run(_run_sync_in_executor(_download))
+            local_path = await self._download_hub_file(parsed, download=download)
             self._set_status(parsed.server_url, ConnectionStatus.CONNECTED)
             return Result.OK, HuggingFaceLocalReadOnlyFile(local_path)
         except ValueError as e:

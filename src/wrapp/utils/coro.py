@@ -105,8 +105,10 @@ class WrappEventLoopThread:
             cls._instance = None
 
 
-def async_typer(f):
-    """Use this to annotate a typer command to turn it async"""
+def async_typer(f=None, *, wait_for_cancellation: bool = False):
+    """Turn a typer command async; staged I/O commands can opt into complete interruption cleanup."""
+    if f is None:
+        return lambda function: async_typer(function, wait_for_cancellation=wait_for_cancellation)
 
     assert inspect.iscoroutinefunction(f), f"Function {f.__name__} must be an async function to allow async_typer annotation."
 
@@ -121,10 +123,13 @@ def async_typer(f):
         # backends, heartbeats, etc.).  run_coroutine_threadsafe does not expose
         # the Task it creates, so we grab it from inside the coroutine.
         command_task: Optional[asyncio.Task] = None
+        cancel_requested = False
 
         async def _tracked_coro():
             nonlocal command_task
             command_task = asyncio.current_task()
+            if cancel_requested:
+                raise asyncio.CancelledError
             return await f(*args, **kwargs)
 
         future_result = thread.run_coroutine(_tracked_coro())
@@ -132,6 +137,25 @@ def async_typer(f):
             return future_result.result()
         except KeyboardInterrupt:
             logger.info("KeyboardInterrupt received, cancelling command task…")
+
+            if wait_for_cancellation:
+                cancel_requested = True
+
+                async def cancel_and_drain():
+                    while command_task is None and not future_result.done():
+                        await asyncio.sleep(0)
+                    if command_task is not None:
+                        command_task.cancel()
+                        await asyncio.wait([command_task])
+
+                cleanup = thread.run_coroutine(cancel_and_drain())
+                while True:
+                    try:
+                        cleanup.result()
+                        break
+                    except KeyboardInterrupt:
+                        continue
+                raise
 
             # Cancel only *our* command task — TaskGroup cascades the
             # CancelledError to all child tasks automatically.
@@ -181,7 +205,13 @@ def assert_not_wrapp_thread(f):
     return wrapper
 
 
-def force_wrapp_thread(f):
+def force_wrapp_thread(f=None, *, wait_for_cancellation: bool = False):
+    """Marshal to WRAPP; optionally wait for operation cleanup before reporting caller cancellation.
+
+    The opt-in is for operations with staged executor-backed I/O. Other commands retain the original behavior.
+    """
+    if f is None:
+        return lambda function: force_wrapp_thread(function, wait_for_cancellation=wait_for_cancellation)
     assert inspect.iscoroutinefunction(f), f"Function {f.__name__} must be an async function to allow force_wrapp_thread annotation."
 
     @wraps(f)
@@ -191,9 +221,51 @@ def force_wrapp_thread(f):
         else:
             WrappEventLoopThread.initialize()
             thread = WrappEventLoopThread.me()
-            future_result = thread.run_coroutine(f(*args, **kwargs))
-            result = await asyncio.wrap_future(future_result)
-            return result
+            if not wait_for_cancellation:
+                future_result = thread.run_coroutine(f(*args, **kwargs))
+                return await asyncio.wrap_future(future_result)
+
+            command_task: Optional[asyncio.Task] = None
+            cancel_requested = False
+            cleanup_complete: concurrent.futures.Future = concurrent.futures.Future()
+
+            async def tracked():
+                nonlocal command_task
+                command_task = asyncio.current_task()
+                try:
+                    if cancel_requested:
+                        raise asyncio.CancelledError
+                    return await f(*args, **kwargs)
+                finally:
+                    cleanup_complete.set_result(None)
+
+            future_result = thread.run_coroutine(tracked())
+            wrapped = asyncio.wrap_future(future_result)
+            try:
+                return await asyncio.shield(wrapped)
+            except asyncio.CancelledError:
+                cancel_requested = True
+
+                async def cancel_command():
+                    if command_task is not None:
+                        command_task.cancel()
+
+                thread.run_coroutine(cancel_command())
+                # Future.cancel() reports done before the remote Task's finally blocks run. A separate
+                # completion signal, shielded from repeated caller cancellation, observes actual cleanup.
+                completed = asyncio.wrap_future(cleanup_complete)
+                while not completed.done():
+                    try:
+                        await asyncio.shield(completed)
+                    except asyncio.CancelledError:
+                        continue
+
+                def consume_failure(done):
+                    if not done.cancelled():
+                        done.exception()
+
+                wrapped.add_done_callback(consume_failure)  # includes a concurrent failure delivered after cleanup
+                raise
 
     return wrapper
 

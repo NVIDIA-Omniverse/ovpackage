@@ -32,6 +32,12 @@ from wrapp.utils.temp_file_manager import (
 from wrapp.utils.utils import join_paths
 
 
+@pytest.fixture(autouse=True)
+def _restore_temp_file_manager_singleton(monkeypatch):
+    """Restore the process-wide singleton (set up by wrapp_init) after tests that replace or shut it down."""
+    monkeypatch.setattr(TempFileManager, "_instance", TempFileManager._instance)
+
+
 @pytest.fixture
 def temp_file_manager():
     """Create a TempFileManager for testing, and shut it down after the test."""

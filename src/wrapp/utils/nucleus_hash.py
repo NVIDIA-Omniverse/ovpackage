@@ -15,16 +15,20 @@
 
 import hashlib
 from typing import (
+    TYPE_CHECKING,
+    Any,
     BinaryIO,
-    Dict,
     Tuple,
 )
 
+if TYPE_CHECKING:
+    from wrapp.std.stream_hash import (  # noqa: F401  (resolved by __getattr__ below at run time)
+        PACKAGE_STANDARD_FIRST1M_BYTES,
+        calc_package_standard_hashes_from_stream,
+    )
+
 _NUCLEUS_HASH_CHUNK_SIZE: int = 1024 * 1024
 _NUCLEUS_SHA_HEADER = f"sha-256-flat;{_NUCLEUS_HASH_CHUNK_SIZE};"
-
-#: Size of the leading window the package standard hashes separately as ``sha256-first1m``.
-PACKAGE_STANDARD_FIRST1M_BYTES: int = 1024 * 1024
 
 
 def is_nucleus_hash(hash: str) -> bool:
@@ -99,28 +103,14 @@ def calc_nucleus_hash_from_stream(f: BinaryIO) -> Tuple[str, int]:
     return local_hash, size
 
 
-def calc_package_standard_hashes_from_stream(f: BinaryIO) -> Tuple[Dict[str, str], int]:
-    """Compute the SimReady package-standard content hashes for a stream.
+#: Names that moved to ``wrapp.std.stream_hash``. They stay importable from this module for existing callers.
+_MOVED_TO_STD = ("PACKAGE_STANDARD_FIRST1M_BYTES", "calc_package_standard_hashes_from_stream")
 
-    Returns a ``(hashes, size)`` pair where ``hashes`` always contains a plain
-    ``sha256`` of the whole file and, for files larger than
-    :data:`PACKAGE_STANDARD_FIRST1M_BYTES`, an additional ``sha256-first1m`` over
-    the leading window. The stream is read in chunks so the whole file is never
-    held in memory.
-    """
-    full_hash = hashlib.sha256()
-    first1m_hash = hashlib.sha256()
-    first1m_remaining = PACKAGE_STANDARD_FIRST1M_BYTES
-    size = 0
-    while chunk := f.read(_NUCLEUS_HASH_CHUNK_SIZE):
-        full_hash.update(chunk)
-        if first1m_remaining > 0:
-            first1m_chunk = chunk[:first1m_remaining]
-            first1m_hash.update(first1m_chunk)
-            first1m_remaining -= len(first1m_chunk)
-        size += len(chunk)
 
-    hashes = {"sha256": full_hash.hexdigest()}
-    if size > PACKAGE_STANDARD_FIRST1M_BYTES:
-        hashes["sha256-first1m"] = first1m_hash.hexdigest()
-    return hashes, size
+def __getattr__(name: str) -> Any:
+    # Resolved on first use, not at import time: ``wrapp.std`` imports this module.
+    if name in _MOVED_TO_STD:
+        from wrapp.std import stream_hash
+
+        return getattr(stream_hash, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

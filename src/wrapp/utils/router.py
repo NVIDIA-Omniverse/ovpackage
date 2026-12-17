@@ -684,12 +684,12 @@ class Router:
         except StorageOperationError:
             return False
 
-    def _get_storage(self, url: Optional[str]) -> Tuple[StorageInterface, StorageType]:
+    def _get_storage(self, url: Optional[str], *, allow_unconnected_storage_api: bool = True) -> Tuple[StorageInterface, StorageType]:
         if not url or not url.strip():
             raise StorageOperationError("URL cannot be empty")
         # Include the permissive pre-connection window for HTTP(S), so a
         # configured Storage API can connect lazily after command auth is set.
-        storage_api = self._select_storage_api(url)
+        storage_api = self._select_storage_api(url) if allow_unconnected_storage_api else self._select_known_storage_api(url)
         if storage_api is not None:
             return storage_api, StorageType.StorageAPI
 
@@ -768,7 +768,8 @@ class Router:
         """Route an identity without interpreting its backend-owned payload.
 
         Backends get the first chance to claim their serialized identity. URL
-        identities remain routable by scheme.
+        identities may use known scopes or dedicated scheme backends, but never
+        the permissive address-routing fallback for an unconnected service.
         """
         candidates = [
             *((storage, StorageType.StorageAPI) for storage in self._storage_apis.values()),
@@ -785,13 +786,34 @@ class Router:
 
         if urlparse(resource_identity).scheme:
             try:
-                return self._get_storage(resource_identity)
+                return self._get_storage(resource_identity, allow_unconnected_storage_api=False)
             except StorageOperationError:
                 pass
         raise StorageOperationError("No backend configured to handle the resource identity")
 
     def storage_for_resource_identity(self, resource_identity: SerializedResourceIdentity) -> StorageInterface:
         return self._get_storage_for_resource_identity(resource_identity)[0]
+
+    async def bootstrap_resource_identity_routes(self, resource_identity: SerializedResourceIdentity) -> None:
+        """Discover identity ownership before routing an operation, retrying deferred auth.
+
+        Address route overrides cannot establish ownership of opaque identities.
+        A failed service must not block another service or a dedicated backend.
+        """
+        failures = []
+        for name, storage_api in self._storage_apis.items():
+            if not (storage_api._endpoint or storage_api._discovery_url) or storage_api.has_known_resource_identity_scope():
+                continue
+            try:
+                await storage_api.initialize_resource_identity_routes()
+            except (FailedCommand, StorageInitializationError, StorageOperationError) as error:
+                failures.append((name, error))
+        if failures:
+            try:
+                self.storage_for_resource_identity(resource_identity)
+            except StorageOperationError:
+                names = ", ".join(name for name, _ in failures)
+                raise StorageOperationError(f"Cannot route resource identity: Storage API discovery failed for {names}") from failures[0][1]
 
     def _raise_if_huggingface_read_only_destination(self, url: str) -> None:
         if not self.is_huggingface_url(url):

@@ -14,7 +14,15 @@
 # limitations under the License.
 
 import logging
+import re
 import sys
+
+from typer.core import (
+    TyperCommand,
+    TyperGroup,
+    TyperOption,
+)
+from typer.main import get_command
 
 import wrapp.commands.apply_patch
 import wrapp.commands.build_manifest
@@ -46,13 +54,45 @@ import wrapp.commands.traceback
 import wrapp.commands.uninstall
 import wrapp.commands.verify
 import wrapp.commands.version
+import wrapp.std.cli
+from wrapp._compat import is_ovpackage_invocation
 from wrapp.app import app
 from wrapp.utils.storage import wrapp_shutdown
 
 
+def _public_help(command: TyperCommand | TyperGroup, command_names: tuple[str, ...] | None = None) -> None:
+    """Display public CLI names without changing imports, metadata or env lookup."""
+    if command_names is None:
+        command_names = tuple(command.commands) if isinstance(command, TyperGroup) else (command.name or "",)
+    executable = re.compile(r"(?<!from )(?<![\w.])wrapp(?=\s+(?:" + "|".join(map(re.escape, command_names)) + r"|--help)\b)")
+
+    def public_text(text: str) -> str:
+        return executable.sub("ovpackage", text.replace("WRAPP_", "OVPACKAGE_"))
+
+    if command.help:
+        command.help = public_text(command.help)
+    for parameter in command.params:
+        help_text = getattr(parameter, "help", None)
+        if help_text:
+            parameter.help = public_text(help_text)
+        if isinstance(parameter, TyperOption) and parameter.envvar:
+            envvars = [parameter.envvar] if isinstance(parameter.envvar, str) else parameter.envvar
+            public_names = [name.replace("WRAPP_", "OVPACKAGE_") for name in envvars]
+            parameter.show_envvar = False
+            parameter.help = (parameter.help or "") + f" Environment: {', '.join(public_names)}."
+    if isinstance(command, TyperGroup):
+        for child in command.commands.values():
+            _public_help(child, command_names)
+
+
 def run() -> None:
     try:
-        app()
+        if is_ovpackage_invocation():
+            command = get_command(app)
+            _public_help(command)
+            command()
+        else:
+            app()
     finally:
         # We need to call shutdown to prevent assert errors in Windows - see HUB-777.
         # omni.client.initialize is called in the clientlib_logging wrapper for the command

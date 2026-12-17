@@ -1,0 +1,23 @@
+{
+    "format_version": {
+        "version_string": "1.0"
+    },
+    "packages": [
+        {
+            "effective_path": "chair",
+            "package_id": "com.example.chair",
+            "package_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "revision": "1.2.0",
+            "parents": []
+        },
+        {
+            "effective_path": "chair/materials/wood",
+            "package_id": "com.example.wood",
+            "package_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "revision": null,
+            "parents": [
+                "com.example.chair"
+            ]
+        }
+    ]
+}

@@ -1,3 +1,50 @@
+# 0.4.0
+
+## Compatibility 0.4.0
+
+* Catalog/package format 6.1 adds optional per-file `hashes` containing standard SHA-256 hashes alongside the existing `hash`. Readers that support format 6.0 can read these files, but discard `hashes` if they rewrite them.
+* Copy-patch format 3.1 adds optional expected hashes and sizes to copy operations, plus create-file and append-file operations for standard packages. Format 3.0 readers cannot read patches with those new operations. Use the Python `ovpackage.std.std_apply_patch` API to apply standard-package patches.
+
+## New Features 0.4.0
+
+* Added the `ovpackage std` command family and Python API for the **SimReady Foundation package standard**. Standard packages use JSON metadata and a bill of materials (BOM) to describe package identity, licensing, dependencies, and content integrity.
+* Use `ovpackage std import` to bring content from a supported storage folder into a local workspace. Then use `std create` to generate the BOM and publish the package. The standard commands also support dependency installation, verification, mirroring and repository indexes.
+* The standard-package Python API can plan create, mirror, install and uninstall operations without writing files. The returned patch can be applied separately. Public helpers expose standard metadata filenames, models and hashing functions, including `REVISION_FILE`, `RevisionFile` and the top-level `ovpackage.StdRevisionFile` alias.
+* Added `create --reference` to publish package metadata that references immutable source files without copying them into the repository. Referenced versions must remain available; mutable sources and conflicting options are rejected.
+* Added version 1.0 JSON output formats for repository listings, workspace status, and installed-package listings, including dependency pins and drift details. Progress and timing output stay off stdout so machine-readable results can be piped directly to parsers.
+* `ovpackage std list`, `std installed`, `std status` and `std verify` also support version 1.0 JSON output with `--output-format json`.
+* `ovpackage ls --with-hash` and `ovpackage.ls(with_hash=True)` calculate local file hashes, including recursive and filtered listings. Use normal or long-tsv CLI output to display hashes.
+
+## Improvements 0.4.0
+
+* Local filesystem support (`aiofiles`) is included in the base installation. `pip install ovpackage` works for local workflows; the `local` extra remains accepted for compatibility.
+* Require filelock 4.2.1 or newer for the Hugging Face backend, including the `huggingface` and `all` extras, to address CVE-2026-112940.
+* Package metadata names NVIDIA Corporation as the author and links to the repository, documentation and changelog.
+* Standard-package transfers stream content and verify copied files against the BOM before recording the package. `std install` verifies content after copying by default to avoid a second source read. Use `--verify` to validate source content before installing.
+* Use `--catalog` with `std status`, `std install` or `std uninstall` to reuse SHA-256 hashes from a trusted destination catalog. Use `std installed --check` to verify carried metadata against dependency pins and detect conflicts.
+* `std create` and `std mirror` accept explicit dependency folders via `--closure-folder` and can skip updating the target index with `--no-index`.
+* Standard-package commands preserve unknown fields in dependency indexes. Use `install_path` to set the installation location.
+* Storage API can reuse supported hashes recorded in migrated object metadata when resolving the file's identity.
+* `check` downloads catalog resource identities to temporary files and verifies availability, hashes, and sizes. Legacy catalogs retain address-based checks.
+* `create` rejects case-conflicting paths before copying to case-insensitive repositories, excluding ignored files and dependency-owned files from the check. Local destination detection recognizes Windows case-sensitive NTFS directories and Linux FAT/exFAT filesystems without creating probe files; case-conflicting packages are refused when destination case sensitivity is unknown.
+* Unsupported package format versions report the supported version and upgrade guidance without dumping validation data or a Python traceback.
+* Clarified format 6.0 URL quoting: `source_path` contains escaped URLs while `relative_path` preserves literal filenames. Added CLI and Python examples for spaces, parentheses, percent escapes, native paths, and explicit file lists.
+* Corrected storage, logging, installation, and command guidance, including the missing pip command in the public tutorial. Public CLI help uses `OVPACKAGE` environment names while retaining compatibility aliases.
+
+## Bug Fixes 0.4.0
+
+* Package import and install reject catalog paths that would write outside the target repository version or installation directory, including writes through local symlinks or junctions below those destinations.
+* Hugging Face dataset URLs reject query parameters. Pin a revision with `hf://datasets/<owner>/<repo>@<revision>/<path>`.
+* `ovpackage std create` excludes dependencies removed from the base package and removes their carried metadata from the working folder.
+* Standard-package content copied to a local workspace remains writable by its owner when the source is read-only.
+* Publish commands reject explicitly empty or whitespace-only canonical-source values before copying content or writing metadata.
+* Imported packages record their destination in the saved catalog root, including when using `--strip-source` or `--canonical-source`.
+* Storage API multipart uploads retry transient gRPC failures when requesting upload parts or completing uploads, within the configured upload attempt limit.
+* Fixed `long-tsv` output for `status` and `installed-package-list` failing with an internal error.
+* Added the advertised HTTP installation extra.
+* Fixed migration of legacy catalogs containing trailing empty folders or only empty folders.
+* Fixed Azure credential inspection with all supported authentication methods. Azure, S3 and Google Cloud credentials redact secrets in string representations and debug argument logs; inline Google Cloud service-account JSON can contain commas.
+
 # 0.3.0
 
 ## Compatibility 0.3.0

@@ -1,0 +1,24 @@
+{
+    "format_version": {
+        "version_string": "1.0"
+    },
+    "clean": false,
+    "dirty_packages": [
+        "file:///workspace/.scene.wrapp",
+        "file:///workspace/materials/.material-library.wrapp"
+    ],
+    "issues": [
+        {
+            "package_name": "scene",
+            "absolute_wrapp_file_path": "file:///workspace/.scene.wrapp",
+            "status_message": "A dependency differs from its recorded version.",
+            "status_item_type": "package_version_mismatch"
+        },
+        {
+            "package_name": "material-library",
+            "absolute_wrapp_file_path": "file:///workspace/materials/.material-library.wrapp",
+            "status_message": "textures/wood.png content differs.",
+            "status_item_type": "item_differs"
+        }
+    ]
+}

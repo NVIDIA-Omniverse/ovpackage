@@ -204,7 +204,7 @@ def test_host_func(storage_backend_type):
         test_host = os.environ.get("WRAPP_NUCLEUS_TEST_HOST", os.environ.get("TEST_HOST", "localhost/Tests/omniverse/OM-92309"))
         yield test_host
     elif storage_backend_type == StorageBackendForTests.S3:
-        yield os.environ.get("WRAPP_S3_TEST_BUCKET", "wrapptest")
+        yield os.environ.get("WRAPP_S3_TEST_BUCKET", "ovpackage-test-bucket")
     elif storage_backend_type == StorageBackendForTests.AZURE_BLOB_STORE:
         yield os.environ.get("WRAPP_AZURE_TEST_CONTAINER", "wrapp-test-container")
     elif storage_backend_type == StorageBackendForTests.GCS:
@@ -239,9 +239,9 @@ def alternate_storage_test_host(alternate_storage_backend_type):
 def alternate_host_test_host_no_fail(storage_backend_type):
     # We need a fixture which does not fail the tests for the setup.
     if storage_backend_type == StorageBackendForTests.S3:
-        return os.environ.get("WRAPP_S3_ALTERNATE_TEST_BUCKET", "wrapptest2")
+        return os.environ.get("WRAPP_S3_ALTERNATE_TEST_BUCKET", "ovpackage-test-bucket-alternate")
     elif storage_backend_type == StorageBackendForTests.AZURE_BLOB_STORE:
-        return os.environ.get("WRAPP_AZURE_ALTERNATE_TEST_CONTAINER", "wrapptest-alternate")
+        return os.environ.get("WRAPP_AZURE_ALTERNATE_TEST_CONTAINER", "ovpackage-test-container-alternate")
     elif storage_backend_type == StorageBackendForTests.GCS:
         return os.environ.get("WRAPP_GCS_ALTERNATE_TEST_BUCKET", "wrapp-test-bucket-alternate")
     else:
@@ -333,6 +333,8 @@ def _make_storage_test_helper(storage_backend_type) -> StorageTestHelper:
         else:
             pytest.fail(f"Unimplemented storage backend {storage_backend_type}")
     except ImportError as e:
+        if storage_backend_type == StorageBackendForTests.LOCAL_DIR:
+            pytest.fail(f"Mandatory local filesystem test support is missing: {e}")
         pytest.skip(f"Storage backend {storage_backend_type} not available: missing dependencies ({e})")
 
     return backend
@@ -360,6 +362,8 @@ def storage_backend_test_helper(
             test_hosts.append(alternate_host_test_host_no_fail)
         yield from backend.session_initialization(test_hosts)
     except StorageOperationError as e:
+        if storage_backend_type == StorageBackendForTests.LOCAL_DIR:
+            pytest.fail(f"Mandatory local filesystem test setup failed: {e}")
         # Storage not available (e.g., dependencies not installed for this wheel variant)
         pytest.skip(f"Storage backend {storage_backend_type} not available: {e}")
     except Exception:
@@ -377,6 +381,8 @@ def alternate_storage_backend_test_helper(
     try:
         yield from backend.session_initialization([alternate_storage_test_host])
     except StorageOperationError as e:
+        if alternate_storage_backend_type == StorageBackendForTests.LOCAL_DIR:
+            pytest.fail(f"Mandatory alternate local filesystem test setup failed: {e}")
         pytest.skip(f"Storage backend {alternate_storage_backend_type} not available: {e}")
 
 
@@ -448,7 +454,7 @@ def session_test_folder_url_func(test_host, test_region, storage_backend_type):
     elif storage_backend_type in [StorageBackendForTests.STORAGEAPI, StorageBackendForTests.STORAGEAPI_WITH_ENUMERATE]:
         test_root = os.environ.get(
             "WRAPP_STORAGE_API_RESOURCE_ROOT",
-            os.environ.get("WRAPP_STORAGEAPI_RESOURCE_ROOT", "https://wrapptest.s3.us-west-1.amazonaws.com"),
+            os.environ.get("WRAPP_STORAGEAPI_RESOURCE_ROOT", "https://ovpackage-test-bucket.s3.us-west-1.amazonaws.com"),
         ).rstrip("/")
         address_root = f"{test_root}/wrapp_tests"
     else:
@@ -547,6 +553,8 @@ async def alternate_storage_source_package(alternate_storage_backend_type, alter
         else:
             pytest.fail(f"Unexpected cross storage backend type {alternate_storage_backend_type}")
     except ImportError as e:
+        if alternate_storage_backend_type == StorageBackendForTests.LOCAL_DIR:
+            pytest.fail(f"Mandatory alternate local filesystem test support is missing: {e}")
         pytest.skip(f"Alternate storage backend {alternate_storage_backend_type} not available: missing dependencies ({e})")
 
 

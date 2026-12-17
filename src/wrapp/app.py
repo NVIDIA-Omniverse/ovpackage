@@ -13,7 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import sys
 import time as timelib
+from contextlib import redirect_stdout
 from functools import wraps
 from typing import Callable
 
@@ -35,7 +37,7 @@ def measure_time(func) -> Callable:
         finally:
             if "time" in kwargs and kwargs["time"]:
                 elapsed_time = timelib.time() - start_time
-                print(f"\n {elapsed_time:.2f}s elapsed")
+                print(f"\n {elapsed_time:.2f}s elapsed", file=_diagnostic_stream(kwargs))
         return result
 
     return wrapper
@@ -50,7 +52,12 @@ def print_stats(func) -> Callable:
             raise
         finally:
             if "stats" in kwargs and kwargs["stats"]:
-                Stats.get().pretty_print()
+                with redirect_stdout(_diagnostic_stream(kwargs)):
+                    Stats.get().pretty_print()
         return result
 
     return wrapper
+
+
+def _diagnostic_stream(kwargs):
+    return sys.stderr if kwargs.get("output_format") in {"json", "tsv", "long-tsv", "short"} else sys.stdout

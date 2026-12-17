@@ -1,6 +1,6 @@
 ---
 name: ovpackage-storage
-description: Choose, configure, authenticate, and verify the storage behind ovpackage repositories and workspaces — local disk, Amazon S3 and compatible endpoints, Azure Blob, Google Cloud Storage, read-only Hugging Face datasets, Nucleus, and the Storage API. Use when a user asks where to keep a package repository, which install extra to add, how to write a repository URL, how to pass credentials with --auth or OVPACKAGE_AUTH, why a backend shows as disabled, or how to prove a repository is reachable before publishing.
+description: Choose, configure, authenticate, and verify the storage behind ovpackage repositories and workspaces — local disk, Amazon S3 and compatible endpoints, Azure Blob, Google Cloud Storage, read-only HTTP/HTTPS and Hugging Face datasets, and the Storage API. Use when a user asks where to keep a package repository, which install extra to add, how to write a repository URL, how to pass credentials with --auth or OVPACKAGE_AUTH, why a backend shows as disabled, or how to prove a repository is reachable before publishing.
 license: Apache-2.0
 compatibility: Run from an environment where ovpackage is installed with the extras for the backends in use. Remote backends need network access and credentials.
 ---
@@ -18,10 +18,12 @@ Every ovpackage command takes storage URLs: a **repository** (the location whose
 | Shared repository in Azure | Azure Blob Storage | `azure` | `https://account.blob.core.windows.net/container/path` |
 | Shared repository in Google Cloud | Google Cloud Storage | `gcs` | `gs://bucket/path` |
 | Consume packages published to a Hugging Face dataset | Hugging Face (read-only) | `huggingface` | `hf://datasets/owner/repo/path` |
-| Existing Nucleus server | Nucleus | Omniverse client libraries | `omniverse://server/path` |
+| Consume packages from an HTTP server or CDN | HTTP/HTTPS (read-only) | `http` | `https://host/path` |
 | A service that implements the Storage API, or durable identities for manifests | Storage API | `storage-api` | service-specific, after discovery is configured |
 
-Hugging Face is a read-only source: `install`, `list-repo`, and `mirror --source-repo` work; `create`, `import`, and `mirror --destination-repo` cannot target it. A [storage-core manifest](../ovpackage-dependencies/SKILL.md#lock-a-data-set) requires durable Storage API identities, so `build-manifest` fails on the other backends.
+Nucleus is a legacy WRAPP backend and is unavailable through the public `ovpackage` command.
+
+HTTP/HTTPS is read-only and requires server directory listings for enumeration; it cannot provide immutable checkpoint identities. Hugging Face is a read-only source: `install`, `list-repo`, and `mirror --source-repo` work; `create`, `import`, and `mirror --destination-repo` cannot target it. A [storage-core manifest](../ovpackage-dependencies/SKILL.md#lock-a-data-set) requires durable Storage API identities, so `build-manifest` fails on the other backends.
 
 ## Connect and verify
 
@@ -32,7 +34,7 @@ Hugging Face is a read-only source: `install`, `list-repo`, and `mirror --source
 
 ## Storage behaviors that change workflows
 
-- **Empty folders:** object stores keep files only. Add a placeholder file to any folder your pipeline needs to exist. On file systems and Nucleus, `uninstall` can leave empty folders behind. See [storage semantics](../../docs/public/storage.md#storage-semantics-and-empty-folders).
+- **Empty folders:** object stores keep files only. Add a placeholder file to any folder your pipeline needs to exist. On local file systems, `uninstall` can leave empty folders behind. See [storage semantics](../../docs/public/storage.md#storage-semantics-and-empty-folders).
 - **Hashing:** S3 and Azure don't provide ovpackage hashes for unpublished files. `catalog --local-hash` downloads files to hash them, and `--hash-cache-file` reuses hashes between runs.
 - **Case-only path differences:** `install` refuses packages whose paths differ only by letter case when the destination is case-insensitive. Install to a case-sensitive destination or publish a corrected version.
 - **Concurrency:** serialize writes to the same repository or package path, whatever the backend.

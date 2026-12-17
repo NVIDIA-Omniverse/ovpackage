@@ -192,7 +192,7 @@ async def publish_redirect(
     :param external_url: External base URL for source_path entries (e.g., https://cdn.example.com).
                         If specified, source_path URLs will use this base instead of the source repo URL.
     :param strip_source: When True, clear the source provenance field in the redirect .wrapp files so internal addresses are not published. The repository field is left as the redirect repo. Mutually exclusive with canonical_source.
-    :param canonical_source: When set, record this canonical base URL as the source provenance instead of the internal address. The repository field is left as the redirect repo. Mutually exclusive with strip_source.
+    :param canonical_source: When set, record this nonempty canonical base path or URL as the source provenance instead of the internal address. The repository field is left as the redirect repo. Mutually exclusive with strip_source.
     :param context: Global configuration parameters
     :param scheduler: Optionally pre-constructed SchedulerContext
 
@@ -204,7 +204,9 @@ async def publish_redirect(
     if context is None:
         context = CommandParameters()
 
-    if strip_source and canonical_source:
+    if canonical_source is not None:
+        validate_non_empty_string("canonical_source", canonical_source)
+    if strip_source and canonical_source is not None:
         raise FailedCommand("Use either --strip-source or --canonical-source, not both.")
 
     # Normalize source_repos to a list
@@ -447,6 +449,13 @@ async def _create_redirect_for_package(
     logger.info(f"Created redirect package at {redirect_wrapp_url}")
 
 
+def create_metadata_redirect(source_package: PackageInfo, redirect_repo_url: str) -> PackageInfo:
+    """Relocate package metadata, preserving payload identities and dependency repositories."""
+    redirect_package = deepcopy(source_package)
+    redirect_package.repository = redirect_repo_url
+    return redirect_package
+
+
 def create_redirect_package(
     source_package: PackageInfo,
     source_repo: Repository,
@@ -478,10 +487,7 @@ def create_redirect_package(
                             dependencies that point to any of the source repos.
     :return: A new PackageInfo configured as a redirect package
     """
-    redirect_package = deepcopy(source_package)
-
-    # Update repository to redirect repo
-    redirect_package.repository = redirect_repo.base_url()
+    redirect_package = create_metadata_redirect(source_package, redirect_repo.base_url())
 
     # Compute external URL base (needed for both catalog and dependency rewriting)
     external_base = external_url.rstrip("/") if external_url else None

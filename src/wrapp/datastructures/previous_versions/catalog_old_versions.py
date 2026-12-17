@@ -219,6 +219,8 @@ class Catalog_V4_0(WRAPPFileModel):
 
         def is_prefix_of_any(path, sorted_paths):
             pos = bisect_left(sorted_paths, path)
+            if pos >= len(sorted_paths):
+                return False
             if sorted_paths[pos] != path:
                 return sorted_paths[pos].startswith(path)
             return pos < len(sorted_paths) - 1 and sorted_paths[pos + 1].startswith(path)
@@ -300,9 +302,9 @@ class Catalog_V5_0(WRAPPFileModel):
         return Catalog_V5_0(**data_dict)
 
 
-# Versioned classes above are compatibility snapshots. Do not edit an
-# existing class body after it has shipped; add a new class and registry entry
-# for a new file format version instead.
+# Persisted schemas and registry entries are frozen compatibility snapshots.
+# Migration bug fixes are allowed with coverage through current and archived
+# targets; schema changes require a new class and registry entry.
 all_old_file_model_classes[("Catalog", WRAPPModelVersion(version_string="0"))] = Catalog_V1
 all_old_file_model_classes[("Catalog", WRAPPModelVersion(version_string="1"))] = Catalog_V1
 all_old_file_model_classes[("Catalog", WRAPPModelVersion(version_string="2.0"))] = Catalog_V2_0
@@ -335,3 +337,21 @@ class Catalog_V6_0(Catalog_V5_0):
 
 
 all_old_file_model_classes[("Catalog", WRAPPModelVersion(version_string="6.0"))] = Catalog_V6_0
+
+
+class CatalogItem_V6_1(CatalogItem_V6_0):
+    hashes: Optional[dict[str, str]] = None
+
+
+class Catalog_V6_1(Catalog_V6_0):
+    format_version: WRAPPModelVersion = WRAPPModelVersion(version_string="6.1")
+    items: list[CatalogItem_V6_1]
+
+    @classmethod
+    def migrate_major_version(cls, read_data: Catalog_V5_0) -> "Catalog_V6_1":
+        data_dict = read_data.model_dump()
+        data_dict.pop("format_version")
+        return Catalog_V6_1(**data_dict)
+
+
+all_old_file_model_classes[("Catalog", WRAPPModelVersion(version_string="6.1"))] = Catalog_V6_1

@@ -15,7 +15,7 @@ Basic usage:
 ovpackage publish-redirect --source-repo omniverse://dev.example.com --redirect-repo omniverse://cdn.example.com
 
 ```
-Use `--strip-source` or `--canonical-source <url>` to keep internal source
+Use `--strip-source` or `--canonical-source <address>` to keep internal source
 addresses out of the redirect `.wrapp` files. Because a redirect package's
 `repository` field points at the redirect repo and is load-bearing, only the
 `source` field is affected here. See source provenance options for details.
@@ -58,3 +58,6 @@ The command verifies there are no conflicting package versions (same name/versio
 ## Python API Reference
 
 See the `ovpackage.publish_redirect` function docstring for the full Python API reference (signature, parameters, and error handling).
+To create an identity-preserving redirect package directly from source files
+without first copying them into a source package repository, use
+`create --reference`. See [Create](create.md).

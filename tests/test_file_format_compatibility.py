@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import hashlib
 import os
 import re
 
@@ -24,7 +25,13 @@ from tests.assert_backwards_forwards_compatibility import (
     previous_version_class_name_regex_str,
 )
 from wrapp.datastructures.catalog import Catalog
+from wrapp.datastructures.command_context import CommandParameters
 from wrapp.datastructures.hash_cache import HashCacheFile
+from wrapp.datastructures.inspection_output import (
+    InstalledPackageListOutput,
+    RepositoryListOutput,
+    WorkspaceStatusOutput,
+)
 from wrapp.datastructures.manifest import Manifest
 from wrapp.datastructures.package import (
     Dependency,
@@ -35,11 +42,29 @@ from wrapp.datastructures.package_standard import (
     PackageStandardBom,
     PackageStandardDefinition,
 )
-from wrapp.datastructures.patch import PatchOpList
+from wrapp.datastructures.patch import (
+    ItemType,
+    PatchOpCopy,
+    PatchOpCreateFile,
+    PatchOpDelete,
+    PatchOpList,
+)
+from wrapp.datastructures.previous_versions.catalog_old_versions import Catalog_V6_0
+from wrapp.datastructures.previous_versions.package_info_old_versions import (
+    PackageInfo_V6_0,
+)
+from wrapp.datastructures.previous_versions.patch_old_versions import PatchOpList_V3_0
 from wrapp.datastructures.wrapp_file_model import (
     VersionedFileModelBase,
     all_old_file_model_classes,
 )
+from wrapp.std.output import (
+    StdIndexListOutput,
+    StdInstalledOutput,
+    StdStatusOutput,
+    StdVerifyOutput,
+)
+from wrapp.utils.utils import FailedCommand
 
 
 @pytest.mark.parametrize(
@@ -54,6 +79,13 @@ from wrapp.datastructures.wrapp_file_model import (
         PackageStandardDefinition,
         PackageStandardBom,
         Manifest,
+        RepositoryListOutput,
+        WorkspaceStatusOutput,
+        InstalledPackageListOutput,
+        StdIndexListOutput,
+        StdInstalledOutput,
+        StdStatusOutput,
+        StdVerifyOutput,
         # CollectedReferences, This has not been in the hands of users yet - and right now it is hard to produce data for it (would have to re-enable the verify/collect functionality)
     ],
 )
@@ -71,6 +103,57 @@ async def test_file_format_compatibility(wrapp_init, local_tmp_folder, test_clas
             old_version_class_name
         ), f"Class for backwards compatibility {old_version_class_name} must follow the naming scheme Class_vMajor_Hash. In this case it should be {name}_v{version.major()}_{version.minor()}"
     await assert_backwards_forwards_compatibility(test_class, local_tmp_folder)
+
+
+@pytest.mark.parametrize(
+    "current_class, old_class, items_of",
+    [
+        (Catalog, Catalog_V6_0, lambda catalog: catalog.items),
+        (PackageInfo, PackageInfo_V6_0, lambda package: package.catalog.items),
+    ],
+)
+@pytest.mark.asyncio
+async def test_older_release_drops_catalog_item_hashes(wrapp_init, local_tmp_folder, current_class, old_class, items_of):
+    # The decided exception to VFM-2 for CatalogItem.hashes (format 6.1): a 6.0 release reads a 6.1 file, and when it
+    # writes it again every item has lost its hashes and nothing else. The std commands refuse a catalog without them.
+    fixture_path = os.path.join(os.path.dirname(__file__), "test_data", "previous_versions", f"{current_class.__name__}_v6.1.json")
+    current = await current_class.load(fixture_path)
+    for item in items_of(current):
+        item.hashes = {"sha256": hashlib.sha256(item.relative_path.encode()).hexdigest()}
+    data_path = os.path.join(local_tmp_folder, "written_by_6_1.json")
+    await current.save(CommandParameters(), data_path)
+
+    rewritten_path = os.path.join(local_tmp_folder, "rewritten_by_6_0.json")
+    await (await old_class.load(data_path)).save(CommandParameters(), rewritten_path)
+    rewritten = await current_class.load(rewritten_path)
+
+    assert [item.hashes for item in items_of(rewritten)] == [None] * len(items_of(current))
+    for item in items_of(rewritten):
+        item.hashes = next(i for i in items_of(current) if i.relative_path == item.relative_path).hashes
+    assert rewritten.model_dump() == current.model_dump()
+
+
+@pytest.mark.asyncio
+async def test_older_release_and_the_3_1_patch_format(wrapp_init, local_tmp_folder):
+    # The decided exception to VFM-2 for PatchOpList 3.1. A 3.0 release reads a patch of the operations it knows,
+    # and when it writes it again the copy operations have lost hashes and size and nothing else. It cannot read a
+    # patch that holds an operation 3.1 added: nothing of such a patch is applied.
+    copy = PatchOpCopy(
+        src="file:///source/a.txt", dst="file:///installed/a.txt", item_type=ItemType.file, hashes={"sha256": "0" * 64}, size=3
+    )
+    delete = PatchOpDelete(url="file:///installed/b.txt")
+    known = os.path.join(local_tmp_folder, "known_operations.json")
+    await PatchOpList(operations=[copy, delete]).save(CommandParameters(), known)
+
+    rewritten_path = os.path.join(local_tmp_folder, "rewritten_by_3_0.json")
+    await (await PatchOpList_V3_0.load(known)).save(CommandParameters(), rewritten_path)
+    rewritten = await PatchOpList.load(rewritten_path)
+    assert rewritten.operations == [copy.model_copy(update={"hashes": None, "size": None}), delete]
+
+    new = os.path.join(local_tmp_folder, "new_operations.json")
+    await PatchOpList(operations=[copy, PatchOpCreateFile(dst="file:///installed/c.json", data=b"{}")]).save(CommandParameters(), new)
+    with pytest.raises(FailedCommand, match="create_file"):
+        await PatchOpList_V3_0.load(new)
 
 
 @pytest.mark.asyncio

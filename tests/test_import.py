@@ -200,3 +200,70 @@ def test_read_package_standard_metadata_from_package_accepts_nested(local_tmp_fo
             "extra.json": b'{"k": 1}',
             "sub/deep.json": b'{"deep": true}',
         }
+
+
+@pytest.mark.parametrize("path_kind", ["parent", "absolute", "symlink", "archive_metadata", "version", "encoded_version"])
+def test_import_rejects_escaping_paths_OMPE124137(cli_runner, tmp_path, path_kind):
+    repo = tmp_path / "repo"
+    version_root = repo / ".packages" / "test_pkg" / "1"
+    version_root.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    marker = outside / "marker.txt"
+    unsafe_path = "nested/marker.txt"
+    metadata_path = ".test_pkg.wrapp"
+    version = "1"
+    if path_kind == "parent":
+        unsafe_path = "../../../../outside/marker.txt"
+    elif path_kind == "absolute":
+        unsafe_path = marker.as_posix()
+    elif path_kind == "symlink":
+        try:
+            (version_root / "nested").symlink_to(outside, target_is_directory=True)
+        except OSError as error:
+            pytest.skip(f"Cannot create a directory symlink: {error}")
+    elif path_kind == "archive_metadata":
+        metadata_path = "../../../../outside/.test_pkg.wrapp"
+    elif path_kind == "version":
+        version = ".."
+    else:
+        version = "%2e%2e"
+
+    package_info = PackageInfo(
+        name="test_pkg",
+        version=version,
+        catalog=Catalog(
+            root="file:/unused",
+            items=[
+                CatalogItem(source_path="file:/unused/normal.txt", relative_path="normal.txt"),
+                CatalogItem(source_path="file:/unused/marker.txt", relative_path=unsafe_path),
+            ],
+        ),
+    )
+    archive = _tar_with_members(
+        tmp_path,
+        "package.tar",
+        {metadata_path: package_info.model_dump_json().encode(), "normal.txt": b"normal", unsafe_path: b"marker"},
+    )
+    repo_address = repo.as_uri() if path_kind == "encoded_version" else str(repo)
+    run_wrapp(cli_runner, ["import", archive, "--repo", repo_address, "--overwrite"], expected_exit_code=1)
+    assert not list(outside.iterdir())
+    assert not (version_root / "normal.txt").exists()
+
+
+def test_import_file_url_preserves_encoded_version_lookup_OMPE124137(cli_runner, tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "asset.txt").write_bytes(b"asset")
+    source_repo = (tmp_path / "source-repo").as_uri()
+    target_repo = (tmp_path / "target-repo").as_uri()
+    archive = str(tmp_path / "package.tar")
+    destination = tmp_path / "installed"
+
+    run_wrapp(cli_runner, ["create", "test_pkg", "v%25", str(source), "--repo", source_repo])
+    run_wrapp(cli_runner, ["export", "test_pkg", "v%25", "--repo", source_repo, "--output", archive])
+    run_wrapp(cli_runner, ["import", archive, "--repo", target_repo])
+    run_wrapp(cli_runner, ["import", archive, "--repo", target_repo], expected_exit_code=1)
+    run_wrapp(cli_runner, ["install", "test_pkg", "v%25", str(destination), "--repo", target_repo])
+
+    assert (destination / "asset.txt").read_bytes() == b"asset"

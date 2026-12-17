@@ -38,11 +38,18 @@ from ..datastructures.command_context import (
     log_exception_and_raise_exit,
 )
 from ..datastructures.dependency_graph import collect_dependencies_in_tree
+from ..datastructures.inspection_output import (
+    DependencyPinEntry,
+    InstalledPackageEntry,
+    InstalledPackageListOutput,
+)
 from ..datastructures.installed_package import InstalledPackage
 from ..datastructures.loaded_package import LoadedPackage
+from ..datastructures.package import PackageInfo
 from ..options import (
     AuthOption,
     DebugLevelFlag,
+    InspectionOutputFormat,
     InteractiveAuthFlag,
     JobsNumber,
     JsonLoggingFlag,
@@ -77,8 +84,8 @@ logger = logging.getLogger("omni.wrapp")
 @async_typer
 async def installed_package_list_command(
     wrapp_file: str,
-    output_format: LsOutputFormat = typer.Option(
-        LsOutputFormat.normal,
+    output_format: InspectionOutputFormat = typer.Option(
+        InspectionOutputFormat.normal,
         "--output-format",
         "--of",
         case_sensitive=False,
@@ -104,7 +111,30 @@ async def installed_package_list_command(
     context, scheduler_params = context_from_params()
     try:
         async with WrappSchedulerCLI(params=scheduler_params) as scheduler:
-            packages = await installed_package_list(wrapp_file, direct_only=direct_only, context=context, scheduler=scheduler)
+            root, packages = await _installed_package_list_with_root(
+                wrapp_file, direct_only=direct_only, context=context, scheduler=scheduler
+            )
+            if output_format == InspectionOutputFormat.json:
+                output = InstalledPackageListOutput(
+                    dependencies=[DependencyPinEntry.model_validate(pin, from_attributes=True) for pin in root.dependencies or []],
+                    packages=[
+                        InstalledPackageEntry(
+                            name=package.name,
+                            version=package.version,
+                            wrapp_file_url=package.wrapp_file_url,
+                            install_location=package.install_location,
+                            repository=package.repository,
+                            num_items=package.num_items,
+                            dependencies=[
+                                DependencyPinEntry.model_validate(pin, from_attributes=True)
+                                for pin in ((package.package.dependencies or []) if package.package else [])
+                            ],
+                        )
+                        for package in packages
+                    ],
+                )
+                print(output.model_dump_json())
+                return
         console = Console()
         if output_format == LsOutputFormat.normal:
             console.print(
@@ -116,9 +146,11 @@ async def installed_package_list_command(
                 sep="\t",
                 soft_wrap=True,
             )
+        elif output_format.value == "long-tsv":
+            print("\t".join(["Name", "Version", "Wrapp file URL", "Install path", "Repository", "Num items"]))
         for package in packages:
-            num_items = len(package.package.catalog.items) if package.package.catalog else 0
-            if output_format == LsOutputFormat.TSV:
+            num_items = package.num_items
+            if output_format.value in ("tsv", "long-tsv"):
                 print(
                     f"{package.name}\t{package.version}\t{package.wrapp_file_url}\t{package.install_location}\t{package.repository}\t{num_items}"
                 )
@@ -175,6 +207,18 @@ async def installed_package_list(
     if scheduler is None:
         raise RuntimeError("No scheduler present and ensure_scheduler malfunctioned, program error!")
 
+    _, packages = await _installed_package_list_with_root(wrapp_file, direct_only=direct_only, context=context, scheduler=scheduler)
+    return packages
+
+
+async def _installed_package_list_with_root(
+    wrapp_file: str,
+    *,
+    direct_only: bool,
+    context: CommandParameters,
+    scheduler: SchedulerContext,
+) -> tuple[PackageInfo, List[InstalledPackage]]:
+    """Keep recorded root metadata and discovered packages from the same traversal."""
     scheduler = scheduler.create_sub_context_and_node(f"Finding installed packages for '{wrapp_file}'", expected_num_sub_jobs=1)
     package = await LoadedPackage.get_from_url(wrapp_file)
     if not package:
@@ -205,4 +249,4 @@ async def installed_package_list(
                     package=sub_package.package,
                 )
             )
-        return result
+        return package.package, result

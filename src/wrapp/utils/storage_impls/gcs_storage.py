@@ -860,6 +860,12 @@ class GCSStorage(StorageInterface):
     ) -> Result:
         return await self.copy_address(resource_identity, dst_url, overwrite, message)
 
+    async def resource_version_for_reference(self, resource_identity: str, *, expected_hash: Optional[str] = None) -> str:
+        generation, _ = _gcs_identity_request_args(resource_identity)
+        if generation is None or generation <= 0:
+            raise ValueError("GCS reference publication requires an explicit object generation")
+        return str(generation)
+
     async def read_resource_identity(self, resource_identity: str, *, expected_hash: Optional[str] = None) -> Tuple[Result, bytes]:
         """Read a GCS identity through its generation-qualified URL."""
         return await URLResourceIdentity(resource_identity).read_data(self)
@@ -1181,7 +1187,7 @@ class GCSStorage(StorageInterface):
 
     def parse_auth_param(self, auth_param: str) -> StorageAuthInfo:
         try:
-            auth_params = auth_param.split(",")
+            auth_params = auth_param.split(",", 1)
             server_url = auth_params[0]
             credentials_file_or_json = auth_params[1] if len(auth_params) > 1 else ""
         except IndexError as e:

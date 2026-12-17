@@ -17,6 +17,7 @@ described in the [API reference](api.md).
 - [Tutorial](tutorial.md)
 - [Storage](storage.md)
 - [Cli](cli.md)
+- [Inspection Json](inspection-json.md)
 - [Ignore Rules](ignore-rules.md)
 - [Api](api.md)
 - [Index](commands/index.md)

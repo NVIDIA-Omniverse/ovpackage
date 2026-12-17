@@ -1,0 +1,52 @@
+{
+    "$defs": {
+        "RepositoryPackageEntry": {
+            "additionalProperties": true,
+            "properties": {
+                "package_url": {
+                    "type": "string"
+                },
+                "versions": {
+                    "items": {
+                        "type": "string"
+                    },
+                    "type": "array"
+                }
+            },
+            "required": [
+                "package_url",
+                "versions"
+            ],
+            "type": "object"
+        }
+    },
+    "additionalProperties": true,
+    "properties": {
+        "format_version": {
+            "default": {
+                "version_string": "1.0"
+            },
+            "properties": {
+                "version_string": {
+                    "pattern": "^[0-9]+(\\.[0-9]+)?$(?![\\s\\S])",
+                    "type": "string"
+                }
+            },
+            "required": [
+                "version_string"
+            ],
+            "type": "object"
+        },
+        "packages": {
+            "items": {
+                "$ref": "#/$defs/RepositoryPackageEntry"
+            },
+            "type": "array"
+        }
+    },
+    "required": [
+        "format_version",
+        "packages"
+    ],
+    "type": "object"
+}

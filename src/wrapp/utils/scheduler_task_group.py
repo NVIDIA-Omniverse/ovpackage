@@ -69,6 +69,7 @@ class SchedulerTaskGroup:
 
     def _internal_init(self: Self, task_results: Optional[dict[asyncio.Task, Any]] = None):
         self._task_set: set[asyncio.Task] = set()
+        self._draining_tasks: set[asyncio.Task] = set()
         self._state = TaskGroupState.Initialized
         self._task_results: Optional[dict[asyncio.Task, Any]] = task_results
         self._asyncio_task_group = asyncio.TaskGroup()
@@ -95,11 +96,16 @@ class SchedulerTaskGroup:
         # and once self.__aexit__ is called, the __aexit__ of the _asyncio_task_group will raise
         # an exception.
         for t in self._task_set:
-            if not t.done() and not t.cancelling():
+            if t not in self._draining_tasks and not t.done() and not t.cancelling():
                 t.cancel(msg)
 
     def create_task(
-        self, coroutine: Coroutine[Any, Any, _TaskReturnType], *, name: Optional[str] = None, context: Optional[contextvars.Context] = None
+        self,
+        coroutine: Coroutine[Any, Any, _TaskReturnType],
+        *,
+        name: Optional[str] = None,
+        context: Optional[contextvars.Context] = None,
+        cancel_on_shutdown: bool = True,
     ) -> asyncio.Task[_TaskReturnType]:
         if self._state not in [TaskGroupState.Entered, TaskGroupState.Waiting]:
             coroutine.close()
@@ -132,6 +138,10 @@ class SchedulerTaskGroup:
             t.add_done_callback(_store_result)
 
         self._task_set.add(t)
+        if not cancel_on_shutdown:
+            # Its cancellable owner must drain this task before exiting the group. Scheduler shutdown
+            # must not cancel executor-backed work directly and falsely report native I/O completed.
+            self._draining_tasks.add(t)
         return t
 
     async def wait_for_tasks(self):

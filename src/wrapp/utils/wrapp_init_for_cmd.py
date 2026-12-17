@@ -55,7 +55,7 @@ def wrapp_init_for_cmd(func) -> Callable:
         try:
             wrapp_initialize(__version__, debug_log, throttling_params)
         except RuntimeError as e:
-            print(f"Error initializing WRAPP: {e}")
+            typer.echo(f"Error initializing WRAPP: {e}", err=True)
             raise typer.Exit(3)
 
         return func(*args, **kwargs)

@@ -16,6 +16,11 @@ The API is organized into two parts:
 See the [Commands Reference](commands/index.md) for the primary API functions including
 `create`, `install`, `mirror`, `status`, and more.
 
+The standard-only [commands/std-import](commands/std-import.md) operation exposes
+`ovpackage.std_import` (also `ovpackage.std.std_import`). It imports a bare standard
+definition from any listable storage source into a local working folder for subsequent `std_create`;
+legacy ovpackage conversion is a future extension of that entry point.
+
 ## Setup and tear down
 
 Here is an example of a main function that sets everything up for running one or more ovpackage commands
@@ -237,6 +242,14 @@ See the `ovpackage.datastructures.patch.PatchOpDelete` class docstring for the f
 See the `ovpackage.datastructures.patch.PatchOpCreateFolder` class docstring for the full Python API reference.
 See the `ovpackage.datastructures.patch.PatchOpAddTag` class docstring for the full Python API reference.
 See the `ovpackage.datastructures.patch.PatchOpDeleteTag` class docstring for the full Python API reference.
+See the `ovpackage.datastructures.patch.PatchOpCreateFile` class docstring for the full Python API reference.
+See the `ovpackage.datastructures.patch.PatchOpAppendFile` class docstring for the full Python API reference.
+`PatchOperationType`, `PatchOpCopy`, `PatchOpDelete`, `PatchOpCreateFile` and `PatchOpAppendFile` are also
+importable from `ovpackage`: a caller that applies the patch of a `ovpackage.std` planning function itself tells the
+operations apart by them. `PatchOpCreateFile` and `PatchOpAppendFile` occur only in the patches that the planning
+functions of `ovpackage.std` return. `ovpackage.std.std_apply_patch` applies such a patch; `Patch.execute` and `ovpackage apply-patch` refuse it. In a
+patch file the bytes of these operations are a base64 string.
+
 ## Common Configuration
 
 All Python API functions can be called without explicitly specifying the

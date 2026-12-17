@@ -1,0 +1,110 @@
+{
+    "$defs": {
+        "DependencyPinEntry": {
+            "additionalProperties": true,
+            "properties": {
+                "package": {
+                    "type": "string"
+                },
+                "relative_destination": {
+                    "type": "string"
+                },
+                "repository": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "package",
+                "version",
+                "relative_destination",
+                "repository"
+            ],
+            "type": "object"
+        },
+        "InstalledPackageEntry": {
+            "additionalProperties": true,
+            "properties": {
+                "dependencies": {
+                    "items": {
+                        "$ref": "#/$defs/DependencyPinEntry"
+                    },
+                    "type": "array"
+                },
+                "install_location": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "num_items": {
+                    "type": "integer"
+                },
+                "repository": {
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "version": {
+                    "type": "string"
+                },
+                "wrapp_file_url": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "name",
+                "version",
+                "wrapp_file_url",
+                "install_location",
+                "repository",
+                "num_items",
+                "dependencies"
+            ],
+            "type": "object"
+        }
+    },
+    "additionalProperties": true,
+    "properties": {
+        "dependencies": {
+            "items": {
+                "$ref": "#/$defs/DependencyPinEntry"
+            },
+            "type": "array"
+        },
+        "format_version": {
+            "default": {
+                "version_string": "1.0"
+            },
+            "properties": {
+                "version_string": {
+                    "pattern": "^[0-9]+(\\.[0-9]+)?$(?![\\s\\S])",
+                    "type": "string"
+                }
+            },
+            "required": [
+                "version_string"
+            ],
+            "type": "object"
+        },
+        "packages": {
+            "items": {
+                "$ref": "#/$defs/InstalledPackageEntry"
+            },
+            "type": "array"
+        }
+    },
+    "required": [
+        "format_version",
+        "packages",
+        "dependencies"
+    ],
+    "type": "object"
+}

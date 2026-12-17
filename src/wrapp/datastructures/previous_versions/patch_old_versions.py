@@ -135,3 +135,58 @@ all_old_file_model_classes[("PatchOpList", WRAPPModelVersion(version_string="0")
 all_old_file_model_classes[("PatchOpList", WRAPPModelVersion(version_string="1"))] = PatchOpList_V1
 all_old_file_model_classes[("PatchOpList", WRAPPModelVersion(version_string="2.0"))] = PatchOpList_V2_0
 all_old_file_model_classes[("PatchOpList", WRAPPModelVersion(version_string="3.0"))] = PatchOpList_V3_0
+
+
+class PatchOperationType_V3_1(str, Enum):
+    create_folder = "create_folder"
+    delete = "delete"
+    copy = "copy"
+    add_tag = "add_tag"
+    delete_tag = "delete_tag"
+    create_file = "create_file"
+    append_file = "append_file"
+
+
+class PatchOpCopy_V3_1(PatchOpCopy_V3_0):
+    hashes: Optional[dict[str, str]] = None
+    size: Optional[int] = None
+
+
+class PatchOpCreateFile_V3_1(PatchOpBase_V1):
+    operation_type: Literal[PatchOperationType_V3_1.create_file] = PatchOperationType_V3_1.create_file
+    dst: str
+    data: str  # base64
+
+
+class PatchOpAppendFile_V3_1(PatchOpBase_V1):
+    operation_type: Literal[PatchOperationType_V3_1.append_file] = PatchOperationType_V3_1.append_file
+    dst: str
+    data: str  # base64
+
+
+PatchOpUnion_V3_1 = Annotated[
+    Union[
+        PatchOpCopy_V3_1,
+        PatchOpDelete_V1,
+        PatchOpCreateFolder_V1,
+        PatchOpAddTag_V1,
+        PatchOpDeleteTag_V1,
+        PatchOpCreateFile_V3_1,
+        PatchOpAppendFile_V3_1,
+    ],
+    Field(discriminator="operation_type"),
+]
+
+
+class PatchOpList_V3_1(WRAPPFileModel):
+    format_version: WRAPPModelVersion = WRAPPModelVersion(version_string="3.1")
+    operations: list[PatchOpUnion_V3_1]
+
+    @classmethod
+    def migrate_major_version(cls, read_data: PatchOpList_V2_0) -> "PatchOpList_V3_1":
+        data_dict = read_data.model_dump()
+        data_dict.pop("format_version")
+        return PatchOpList_V3_1(**data_dict)
+
+
+all_old_file_model_classes[("PatchOpList", WRAPPModelVersion(version_string="3.1"))] = PatchOpList_V3_1

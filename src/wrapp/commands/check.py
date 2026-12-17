@@ -32,6 +32,7 @@ from wrapp.commands.catalog import CatalogBuilder
 from wrapp.datastructures.authentication import capture_auth
 from wrapp.datastructures.catalog import (
     Catalog,
+    CatalogItem,
 )
 from wrapp.datastructures.command_context import (
     CommandParameters,
@@ -76,12 +77,16 @@ from wrapp.utils.coro import (
     force_wrapp_thread,
 )
 from wrapp.utils.ensure_scheduler import ensure_scheduler
+from wrapp.utils.nucleus_hash import calc_nucleus_hash_from_stream
 from wrapp.utils.scheduler_task_node import SchedulerTaskGroupNode
 from wrapp.utils.storage import (
     Result,
+    wrapp_download_resource_identity,
     wrapp_stat,
     wrapp_urls_are_equivalent,
 )
+from wrapp.utils.task_throttler import CPUThrottler
+from wrapp.utils.temp_file_manager import TempFileManager
 from wrapp.utils.utils import (
     FailedCommand,
     StorageOperationError,
@@ -171,6 +176,10 @@ async def check_package_content(
     """
     Given a package file address, check that the content referenced by the package is available and correct.
 
+    Entries with resource identities are downloaded to temporary files and their
+    bytes are checked against the catalog hash and size on every invocation.
+    Legacy entries retain the address-based catalog comparison.
+
     :param wrapp_file
     :param recursive: Should we check for nested packages
     :param context: Global configuration parameters
@@ -237,17 +246,17 @@ async def _check_single_package(
     if not top_level.catalog:
         # This should never happen, all calls are checked already above, but mypy is unhappy
         raise FailedCommand(f"Package {top_level.name} is an invalid repository package, it has no catalog.")
-    # Stat the catalog content and ensure all is there
+    # Keep the address-based comparison for legacy entries. Verify identity
+    # entries separately by downloading their recorded bytes.
     files_found = []
     with CatalogBuilder(
         task_node=task_node, verbose=context.verbose, local_hash=True, command_params=context, error_raises_exception=False
     ) as builder:
         catalog_items: list[tuple[str, str]] = []
-        trusted_identity_items = []
+        identity_items: list[CatalogItem] = []
         for item in top_level.catalog.items:
             # source_path is the logical catalog input. Validate that it still
-            # belongs to this package even when a trusted identity makes an
-            # address-integrity check unnecessary.
+            # belongs to this package when reading through a resource identity.
             relative = make_relative_url(top_level.catalog.root, item.source_path)
             if relative == item.source_path:
                 try:
@@ -269,15 +278,16 @@ async def _check_single_package(
                 catalog_base = top_level.catalog.root
 
             if item.resource_identity_v2 is not None:
-                # A resource identity is a trusted token for the exact bytes
-                # recorded by the catalog. Checking whether storage still
-                # serves those bytes is a deep availability audit, not an
-                # address-integrity check.
-                trusted_identity_items.append(item)
+                identity_items.append(item)
             else:
                 catalog_items.append((catalog_base, item.source_path))
 
-        files_found = trusted_identity_items + await builder.catalog_file_list(catalog_items)
+        files_found = identity_items + await builder.catalog_file_list(catalog_items)
+
+    if identity_items:
+        async with task_node.create_task_group_node("Downloading and verifying resource identities") as identity_task_node:
+            for item in identity_items:
+                identity_task_node.create_task(_check_resource_identity(item, results), name=f"Checking {item.relative_path}")
 
     catalog_of_storage = Catalog(root=location, items=files_found)
     unique_to_a, unique_to_b, differing_items = Diff.diff_catalogs_internal(
@@ -291,3 +301,45 @@ async def _check_single_package(
         compare_fields = Diff._build_compare_field_list([item_a], [item_b], Diff.not_to_compare_fields)
         reason = Diff.reason_for_compare_catalog_entries(item_a, item_b, compare_fields, "'In catalog'", "'On storage'")
         results.append(CheckResult(failed=True, description=f"{item_a['relative_path']} is modified on storage: {reason}"))
+
+
+async def _check_resource_identity(item: CatalogItem, results: list[CheckResult]) -> None:
+    """Read the recorded token without statting or falling back to its address."""
+    if not item.hash or item.size is None:
+        results.append(
+            CheckResult(failed=True, description=f"{item.relative_path}: resource identity has no catalog hash or size to verify.")
+        )
+        return
+    if item.resource_identity_v2 is None:
+        raise RuntimeError("Expected a catalog resource identity")
+    try:
+        async with TempFileManager.me().create_temp_file() as tmp:
+            result = await wrapp_download_resource_identity(item.resource_identity_v2, tmp.url, overwrite=True, expected_hash=item.hash)
+            if result != Result.OK:
+                reason = "not found, file is missing from storage" if result == Result.ERROR_NOT_FOUND else "could not be downloaded"
+                results.append(CheckResult(failed=True, description=f"{item.relative_path}: resource identity {reason}: {result.name}."))
+                return
+            tmp.write_completed()
+
+            def collect_result(result: CheckResult | None) -> None:
+                if result is not None:
+                    results.append(result)
+
+            # Hash the actual downloaded bytes on the CPU pool. Identity/hash
+            # caches and backend metadata cannot establish current availability.
+            await CPUThrottler.me().process_local_task_multi_threaded(collect_result, _check_downloaded_content, item, tmp.path)
+    except (StorageOperationError, FailedCommand, ValueError, NotImplementedError) as exc:
+        results.append(CheckResult(failed=True, description=f"{item.relative_path}: resource identity could not be downloaded: {exc}"))
+
+
+def _check_downloaded_content(item: CatalogItem, path: str) -> CheckResult | None:
+    with open(path, "rb") as stream:
+        actual_hash, actual_size = calc_nucleus_hash_from_stream(stream)
+    differences = []
+    if actual_hash != item.hash:
+        differences.append(f"hash: in catalog {item.hash}, downloaded {actual_hash}")
+    if actual_size != item.size:
+        differences.append(f"size: in catalog {item.size}, downloaded {actual_size}")
+    if differences:
+        return CheckResult(failed=True, description=f"{item.relative_path} is modified on storage: " + "; ".join(differences))
+    return None

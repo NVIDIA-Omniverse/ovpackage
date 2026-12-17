@@ -1,0 +1,40 @@
+{
+    "format_version": {
+        "version_string": "1.0"
+    },
+    "packages": [
+        {
+            "name": "scene",
+            "version": "2",
+            "wrapp_file_url": "file:///workspace/.scene.wrapp",
+            "install_location": ".",
+            "repository": null,
+            "num_items": 0,
+            "dependencies": [
+                {
+                    "package": "material-library",
+                    "version": "2026.1",
+                    "relative_destination": "materials",
+                    "repository": "https://example.com/packages"
+                }
+            ]
+        },
+        {
+            "name": "material-library",
+            "version": "2026.2",
+            "wrapp_file_url": "file:///workspace/materials/.material-library.wrapp",
+            "install_location": "materials",
+            "repository": "https://example.com/packages",
+            "num_items": 27,
+            "dependencies": []
+        }
+    ],
+    "dependencies": [
+        {
+            "package": "material-library",
+            "version": "2026.1",
+            "relative_destination": "materials",
+            "repository": "https://example.com/packages"
+        }
+    ]
+}

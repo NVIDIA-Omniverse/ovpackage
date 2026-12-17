@@ -155,7 +155,7 @@ class LoadedPackage:
                 item.resource_identity = None
             # Preserve the established v5 content projection. Neither new
             # observation fields nor serialization-version changes are content.
-            fingerprint_data = catalog_copy.model_dump(exclude={"items": {"__all__": {"resource_identity_v2", "modified_time"}}})
+            fingerprint_data = catalog_copy.model_dump(exclude={"items": {"__all__": {"resource_identity_v2", "modified_time", "hashes"}}})
             fingerprint_data["format_version"] = {"version_string": "5.0"}
             catalog_str = json.dumps(fingerprint_data, sort_keys=True)
             catalog_fingerprint = "wrappcatalog-fingerprint;" + hashlib.sha256(catalog_str.encode(), usedforsecurity=False).hexdigest()

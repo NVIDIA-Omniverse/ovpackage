@@ -571,6 +571,18 @@ class ClientLibStorage(storage_interface.StorageInterface):
         identity = ClientLibResourceIdentity.from_string(resource_identity, expected_hash=expected_hash)
         return storage_interface.SerializedResourceIdentity(identity.checkpoint_url)
 
+    async def resource_version_for_reference(
+        self, resource_identity: storage_interface.SerializedResourceIdentity, *, expected_hash: Optional[str] = None
+    ) -> str:
+        identity = ClientLibResourceIdentity.from_string(resource_identity, expected_hash=expected_hash)
+        query = urlparse(identity.checkpoint_url).query
+        _, checkpoint = omni.client.get_branch_and_checkpoint_from_query(query)
+        # SDK-issued short queries such as '&7' are checkpoints too. Zero and
+        # the unsigned representation of -1 select mutable head, not a version.
+        if not checkpoint or checkpoint == (1 << 64) - 1:
+            raise ValueError("Nucleus reference publication requires an explicit checkpoint")
+        return query
+
     async def read_resource_identity(
         self,
         resource_identity: storage_interface.SerializedResourceIdentity,
@@ -832,8 +844,38 @@ class ClientLibStorage(storage_interface.StorageInterface):
         result, handle, path = await self._throttlers(file_url, ThrottlerType.NetworkDataTransfer).run(
             omni.client.open_cached_file_async(encoded, download)
         )
-        cache_file = ClientLibCacheFile(handle, path, file_url) if result == omni.client.Result.OK else None
-        return self._map_result(result), cache_file
+        if result != omni.client.Result.OK:
+            return self._map_result(result), None
+        cache_file = ClientLibCacheFile(handle, path, file_url)
+        # Hub keeps one cache file per content, named with the extension of the
+        # first address that had it. For the same content at an address with
+        # another extension it reports success with a path that does not exist.
+        # Hand out only a file that opens and has the size the server reports,
+        # so that callers take their download path otherwise. The lease pins
+        # the cache entry, so a file checked here stays until it is closed.
+        keep_file = False
+        try:
+            try:
+                with open(path, "rb") as cached:
+                    cached_size = os.fstat(cached.fileno()).st_size
+            except OSError as e:
+                logger.debug(f"Hub handed out a file for {file_url} that can't be opened, not using it: {e}")
+                return storage_interface.Result.ERROR, None
+            # Client Library answers this stat locally, from the metadata the open
+            # above fetched (measured with 2.75.1), so it costs no round trip.
+            stat_result, entry = await self.stat(file_url)
+            if stat_result != storage_interface.Result.OK or entry is None or entry.size is None:
+                logger.warning(f"Can't check the size of the file Hub handed out for {file_url} ({stat_result}), not using it")
+                return storage_interface.Result.ERROR, None
+            if entry.size != cached_size:
+                logger.warning(f"Hub handed out a file of {cached_size} bytes for {file_url}, which has {entry.size} bytes; not using it")
+                return storage_interface.Result.ERROR, None
+            keep_file = True
+            return storage_interface.Result.OK, cache_file
+        finally:
+            # Also when the stat fails or the task is cancelled.
+            if not keep_file:
+                cache_file.close()
 
     async def write_file(self, file_url: str, content: bytes, comment: str) -> storage_interface.Result:
         encoded = self._encode_url_for_omniclient(file_url)

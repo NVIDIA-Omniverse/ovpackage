@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import base64
+import hashlib
 import json
 import random
 import string
@@ -25,7 +27,9 @@ from wrapp.datastructures.patch import (
     ItemType,
     Patch,
     PatchOpAddTag,
+    PatchOpAppendFile,
     PatchOpCopy,
+    PatchOpCreateFile,
     PatchOpCreateFolder,
     PatchOpDelete,
     PatchOpDeleteTag,
@@ -37,7 +41,10 @@ from wrapp.utils.storage import (
     wrapp_url_exists,
     wrapp_write_file_bytes,
 )
-from wrapp.utils.utils import FailedPatchCommand
+from wrapp.utils.utils import (
+    FailedCommand,
+    FailedPatchCommand,
+)
 
 from .common import *
 from .custom_assert import assert_url_exists
@@ -249,12 +256,46 @@ async def test_patch_resource_identity_round_trip(wrapp_init, tmp_path):
     loaded_patch = Patch()
     await loaded_patch.load(patch_path)
 
-    assert loaded_patch.ops.format_version.version_string == "3.0"
+    assert loaded_patch.ops.format_version.version_string == "3.1"
     assert len(loaded_patch.ops.operations) == 1
     loaded_op = loaded_patch.ops.operations[0]
     assert isinstance(loaded_op, PatchOpCopy)
     assert loaded_op.resource_identity_v2 == resource_identity
     assert "resource_identity" not in loaded_op.model_dump()
+
+
+@pytest.mark.asyncio
+async def test_std_patch_operations_are_saved_as_base64_and_only_std_apply_patch_applies_them(wrapp_init, local_tmp_folder):
+    content = b"content"
+    source = join_paths(local_tmp_folder, "source.txt")
+    assert await wrapp_write_file_bytes(CommandParameters(), source, content) == Result.OK
+    copied = join_paths(local_tmp_folder, "installed", "copied.txt")
+    created = join_paths(local_tmp_folder, "installed", "created.bin")
+    data = bytes(range(256))  # not text: the bytes of a file are kept exactly
+    patch = Patch()
+    patch.add(PatchOpCopy(src=source, dst=copied, item_type=ItemType.file, hashes={"sha256": hashlib.sha256(content).hexdigest()}, size=7))
+    patch.add(PatchOpCreateFile(dst=created, data=data))
+    patch.add(PatchOpAppendFile(dst=join_paths(local_tmp_folder, "installed", "index.jsonl"), data=b"line\n"))
+    patch_path = join_paths(local_tmp_folder, "std-patch.json")
+
+    await patch.save(CommandParameters(), patch_path)
+    loaded = Patch()
+    await loaded.load(patch_path)
+
+    assert loaded.ops.operations == patch.ops.operations
+    with open(patch_path, "r") as f:
+        saved = {op["operation_type"]: op for op in json.load(f)["operations"]}
+    assert saved["create_file"]["data"] == base64.b64encode(data).decode("ascii")
+    assert saved["append_file"]["data"] == base64.b64encode(b"line\n").decode("ascii")
+    assert (saved["copy"]["hashes"], saved["copy"]["size"]) == ({"sha256": hashlib.sha256(content).hexdigest()}, 7)
+
+    # The legacy executor applies nothing of such a patch: apply-patch refuses it, and Patch.execute stops at once.
+    with pytest.raises(FailedCommand, match="create_file.*std_apply_patch"):
+        await apply_patch(patch_path)
+    async with WrappScheduler() as scheduler:
+        with pytest.raises(FailedCommand, match="std_apply_patch"):
+            await loaded.execute(CommandParameters(), scheduler)
+    assert not await wrapp_url_exists(join_paths(local_tmp_folder, "installed"))
 
 
 @pytest.mark.asyncio

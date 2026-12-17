@@ -80,6 +80,7 @@ from wrapp.utils.storage import (
 from wrapp.utils.utils import (
     FailedCommand,
     StorageOperationError,
+    validate_non_empty_string,
 )
 from wrapp.utils.wrapp_init_for_cmd import wrapp_init_for_cmd
 
@@ -281,7 +282,7 @@ async def mirror_with_dependencies(
         A higher number means the packages are transferred more optimal, particular if the mirrored packages are small,
         because more files can be transferred concurrently.
     :param strip_source: When True, clear the source and repository provenance fields in the mirrored .wrapp files so internal addresses are not published. Mutually exclusive with canonical_source.
-    :param canonical_source: When set, record this canonical base URL as the source/repository provenance instead of the internal address. Mutually exclusive with strip_source.
+    :param canonical_source: When set, record this nonempty canonical base path or URL as the source/repository provenance instead of the internal address. Mutually exclusive with strip_source.
     :param context: Global configuration parameters
     :param scheduler: Optionally pre-constructed SchedulerContext. When calling many functions in a row make sure to pre-construct the scheduler.
 
@@ -291,7 +292,9 @@ async def mirror_with_dependencies(
     if scheduler is None:
         raise RuntimeError("No scheduler present and ensure_scheduler malfunctioned, program error!")
 
-    if strip_source and canonical_source:
+    if canonical_source is not None:
+        validate_non_empty_string("canonical_source", canonical_source)
+    if strip_source and canonical_source is not None:
         raise FailedCommand("Use either --strip-source or --canonical-source, not both.")
 
     # Task structure:
@@ -399,7 +402,7 @@ async def mirror(
     :param template_version: Optionally specify a directory to copy into the place first. This can accelerate creation if the template is on the same server and can be reused.
     :param redirect_dependencies: Set this to rewrite dependencies in the package mirrored to point to the destination repository (no check for existance is done!)
     :param strip_source: When True, clear the source and repository provenance fields in the mirrored .wrapp file so internal addresses are not published. Mutually exclusive with canonical_source.
-    :param canonical_source: When set, record this canonical base URL as the source/repository provenance instead of the internal address. Mutually exclusive with strip_source.
+    :param canonical_source: When set, record this nonempty canonical base path or URL as the source/repository provenance instead of the internal address. Mutually exclusive with strip_source.
     :param context: Global configuration parameters
     :param scheduler: Optionally pre-constructed SchedulerContext. When calling many functions in a row make sure to pre-construct the scheduler.
 
@@ -414,7 +417,9 @@ async def mirror(
 
     wrapp_require_writable(destination_repo)
 
-    if strip_source and canonical_source:
+    if canonical_source is not None:
+        validate_non_empty_string("canonical_source", canonical_source)
+    if strip_source and canonical_source is not None:
         raise FailedCommand("Use either --strip-source or --canonical-source, not both.")
 
     source_repo_obj = Repository(repo_url=source_repo)

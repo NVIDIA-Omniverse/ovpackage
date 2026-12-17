@@ -29,6 +29,8 @@ progress reporting.
 
 For the CLI reference, see `skills/ovpackage-cli/SKILL.md`.
 
+For ovpackage 0.2.x to 0.3.0 upgrades, mixed-version readers, or manifest identity failures, read [the migration checklist](../ovpackage-cli/references/migration-0.3.md). It covers reader-first rollout, compatible rollback artifacts and `recalculate_identities` behavior; keep API validation inside `ContextManager`.
+
 ## Reference Documentation
 
 Read these files for the authoritative API details:

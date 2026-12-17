@@ -22,7 +22,7 @@ The source repository may be a read-only Hugging Face dataset repository
 (`hf://datasets/<owner>/<repo>/...`); the destination cannot, because ovpackage
 does not write to Hugging Face. See [Supported Storage Systems](../storage.md).
 
-Use `--strip-source` or `--canonical-source <url>` to keep internal source
+Use `--strip-source` or `--canonical-source <address>` to keep internal source
 addresses out of the mirrored `.wrapp` file. See
 source provenance options for details.
 

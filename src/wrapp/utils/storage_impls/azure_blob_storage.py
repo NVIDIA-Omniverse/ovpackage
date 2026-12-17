@@ -954,6 +954,12 @@ class AzureBlobStorage(StorageInterface):
     ) -> Result:
         return await self.copy_address(resource_identity, dst_url, overwrite, message)
 
+    async def resource_version_for_reference(self, resource_identity: str, *, expected_hash: Optional[str] = None) -> str:
+        version, _ = _azure_identity_request_args(resource_identity)
+        if not version or version == "null":
+            raise ValueError("Azure reference publication requires an explicit blob version ID")
+        return version
+
     async def read_resource_identity(self, resource_identity: str, *, expected_hash: Optional[str] = None) -> Tuple[Result, bytes]:
         """Read an Azure identity through its version and ETag-qualified URL."""
         return await URLResourceIdentity(resource_identity).read_data(self)

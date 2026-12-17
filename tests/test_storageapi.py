@@ -174,7 +174,7 @@ async def test_s3_url_support(storage_backend, monkeypatch):
     if storage_backend.storage_type() != StorageBackendForTests.STORAGEAPI:
         pytest.skip("Test only valid for StorageAPI")
     monkeypatch.setenv("WRAPP_FIXED_REGION", "us-west-1")
-    test_url = "https://wrapptest.s3.us-west-1.amazonaws.com"
+    test_url = "https://ovpackage-test-bucket.s3.us-west-1.amazonaws.com"
     bucket, key, region = parse_s3_bucket_key(test_url)
     storageapi = Router.me().storage_api()
     # Test assumption - the global test data URL comes in the form with bucket name and region
@@ -221,33 +221,33 @@ async def test_determine_bucket_region_caches(storage_backend):
     "base_resource_address,item_resource_address,expected_relative",
     [
         (
-            "https://wrapptest.s3.us-west-1.amazonaws.com/metadata_test/.packages/pkg/1.0.0",
-            "https://wrapptest.s3.us-west-1.amazonaws.com/metadata_test/.packages/pkg/1.0.0/SubUSDs/textures/a.png",
+            "https://ovpackage-test-bucket.s3.us-west-1.amazonaws.com/metadata_test/.packages/pkg/1.0.0",
+            "https://ovpackage-test-bucket.s3.us-west-1.amazonaws.com/metadata_test/.packages/pkg/1.0.0/SubUSDs/textures/a.png",
             "SubUSDs/textures/a.png",
         ),
         (
-            "https://wrapptest.s3.us-west-1.amazonaws.com/metadata_test/.packages/pkg/1.0.0",
-            "https://s3.us-west-1.amazonaws.com/wrapptest/metadata_test/.packages/pkg/1.0.0/SubUSDs/textures/a.png",
+            "https://ovpackage-test-bucket.s3.us-west-1.amazonaws.com/metadata_test/.packages/pkg/1.0.0",
+            "https://s3.us-west-1.amazonaws.com/ovpackage-test-bucket/metadata_test/.packages/pkg/1.0.0/SubUSDs/textures/a.png",
             "SubUSDs/textures/a.png",
         ),
         (
-            "https://wrapptest.s3.us-west-1.amazonaws.com/metadata_test/.packages/pkg/1.0.0",
+            "https://ovpackage-test-bucket.s3.us-west-1.amazonaws.com/metadata_test/.packages/pkg/1.0.0",
             "/metadata_test/.packages/pkg/1.0.0/SubUSDs/textures/a.png",
             "SubUSDs/textures/a.png",
         ),
         (
-            "https://wrapptest.s3.us-west-1.amazonaws.com/metadata_test/.packages/pkg/1.0.0",
+            "https://ovpackage-test-bucket.s3.us-west-1.amazonaws.com/metadata_test/.packages/pkg/1.0.0",
             "SubUSDs/textures/a.png",
             "SubUSDs/textures/a.png",
         ),
         (
-            "https://exampleaccount.blob.core.windows.net/main/Users/sample-user/wrapp_benchmark/.packages/kion_gxo_racks/4.0.0",
-            "https://exampleaccount.blob.core.windows.net/main/Users/sample-user/wrapp_benchmark/.packages/kion_gxo_racks/4.0.0/Banner/Banner_13/Media%20%281%29.jpg",
+            "https://exampleaccount.blob.core.windows.net/main/Users/sample-user/sample-project/.packages/sample-package/4.0.0",
+            "https://exampleaccount.blob.core.windows.net/main/Users/sample-user/sample-project/.packages/sample-package/4.0.0/Banner/Banner_13/Media%20%281%29.jpg",
             "Banner/Banner_13/Media (1).jpg",
         ),
         (
-            "https://wrapptest.s3.us-west-1.amazonaws.com/metadata_test/.packages/pkg/1.0.0",
-            "https://wrapptest.s3.us-west-1.amazonaws.com/metadata_test/.packages/pkg/1.0.0/Mini%2520map/file%25name.txt",
+            "https://ovpackage-test-bucket.s3.us-west-1.amazonaws.com/metadata_test/.packages/pkg/1.0.0",
+            "https://ovpackage-test-bucket.s3.us-west-1.amazonaws.com/metadata_test/.packages/pkg/1.0.0/Mini%2520map/file%25name.txt",
             "Mini%20map/file%name.txt",
         ),
         (
@@ -1249,6 +1249,120 @@ async def test_storageapi_upload_multipart_reads_parts_lazily_OMPE_74369(tmp_pat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failing_rpc", ["UploadPart", "CompleteMultipartUpload"])
+@pytest.mark.parametrize(
+    "error_code,failure_count,max_attempts,expected_attempts,succeeds",
+    [
+        (grpc.StatusCode.UNAVAILABLE, 1, 4, 2, True),
+        (grpc.StatusCode.UNAVAILABLE, 4, 4, 4, False),
+        (grpc.StatusCode.UNAVAILABLE, 1, 1, 1, False),
+        (grpc.StatusCode.PERMISSION_DENIED, 1, 4, 1, False),
+    ],
+    ids=["recovers", "exhausted", "retries-disabled", "permanent"],
+)
+async def test_storageapi_multipart_control_rpc_failures_OMPE_118231(
+    tmp_path, monkeypatch, failing_rpc, error_code, failure_count, max_attempts, expected_attempts, succeeds
+):
+    """Multipart control failures must reach the shared upload retry policy."""
+    storage = _storageapi_for_upload_tests()
+    storage._upload_method_to_string = lambda _method: "PUT"
+    monkeypatch.setenv("WRAPP_STORAGE_API_UPLOAD_RETRIES", str(max_attempts))
+    retry_delays = []
+
+    def _fake_retry_delay(attempt):
+        retry_delays.append(attempt)
+        return 0
+
+    monkeypatch.setattr(storageapi_impl, "_retry_delay", _fake_retry_delay)
+    content = b"0123456789"
+    part_size = 4
+    src = tmp_path / "source.bin"
+    src.write_bytes(content)
+    destination = "storageapi://server/destination.bin"
+    request_iterators = []
+    upload_ids = []
+    uploaded_parts = {}
+    rpc_calls = []
+    injected_errors = []
+
+    class _FakeRequestContext:
+        def __init__(self, url, data):
+            self._url = str(url)
+            self._data = data
+
+        async def __aenter__(self):
+            uploaded_parts[self._url] = self._data
+            return _FakeUploadResponse()
+
+        async def __aexit__(self, *_exc):
+            return False
+
+    class _FakeSession:
+        def request(self, method, url, headers, data):
+            return _FakeRequestContext(url, data)
+
+    storage._ensure_aiohttp_session = AsyncMock(return_value=_FakeSession())
+
+    class _FakeMultipartParams:
+        maximum_size_per_part = part_size
+
+        def __init__(self, upload_id):
+            self.upload_id = upload_id
+            self.first_part_write_redirect = _FakeWriteRedirectParams(f"https://upload.example/{upload_id}/0")
+
+        def HasField(self, name):
+            return name == "maximum_size_per_part"
+
+    async def _fake_write(_throttler, _method, request_iterator):
+        initial_request = await anext(aiter(request_iterator))
+        assert initial_request.params.destination_resource_address == destination
+        assert initial_request.params.data_object_size == len(content)
+        request_iterators.append(request_iterator)
+        upload_id = f"upload-{len(request_iterators)}"
+        upload_ids.append(upload_id)
+        yield _FakeFlowControlMessage("multipart_upload", _FakeMultipartParams(upload_id))
+
+    async def _control_rpc(name, request):
+        rpc_calls.append((name, request.upload_id))
+        assert request.destination_resource_address == destination
+        if name == failing_rpc and len(injected_errors) < failure_count:
+            error = _FakeGrpcError(error_code, "Stream removed (Socket closed)")
+            injected_errors.append(error)
+            raise error
+        if name == "UploadPart":
+            return SimpleNamespace(
+                part_write_redirects=[
+                    _FakeWriteRedirectParams(f"https://upload.example/{request.upload_id}/{part_number}")
+                    for part_number in range(request.part_number, request.part_number + request.part_count)
+                ]
+            )
+        assert [part.part_number for part in request.parts] == [0, 1, 2]
+        return SimpleNamespace(resource_info=SimpleNamespace(resource_identity=SimpleNamespace(encoded_identity=request.upload_id)))
+
+    _set_fake_write_responses(storage, _fake_write)
+    storage._fileobject_api.UploadPart = lambda request: _control_rpc("UploadPart", request)
+    storage._fileobject_api.CompleteMultipartUpload = lambda request: _control_rpc("CompleteMultipartUpload", request)
+
+    if succeeds:
+        assert await storage.upload_file(_path_to_file_url(str(src)), destination, overwrite=True) == Result.OK
+        successful_id = upload_ids[-1]
+        assert b"".join(uploaded_parts[f"https://upload.example/{successful_id}/{part}"] for part in range(3)) == content
+        expected_hash, _ = calc_nucleus_hash_from_stream(io.BytesIO(content))
+        storage._set_nucleus_hash_for_identity.assert_awaited_once_with(successful_id, expected_hash)
+    else:
+        with pytest.raises(StorageOperationError) as exc_info:
+            await storage.upload_file(_path_to_file_url(str(src)), destination, overwrite=True)
+        assert exc_info.value.__cause__ is injected_errors[-1]
+        storage._set_nucleus_hash_for_identity.assert_not_awaited()
+
+    assert len(request_iterators) == expected_attempts
+    assert len({id(iterator) for iterator in request_iterators}) == expected_attempts
+    assert upload_ids == [f"upload-{attempt}" for attempt in range(1, expected_attempts + 1)]
+    assert sum(name == failing_rpc for name, _upload_id in rpc_calls) == expected_attempts
+    assert retry_delays == list(range(1, expected_attempts))
+
+
+@pytest.mark.asyncio
 async def test_storageapi_upload_file_does_not_materialize_content_OMPE_74369(tmp_path):
     """upload_file passes a path-backed source along; it never reads the file into memory."""
     storage = _storageapi_for_upload_tests()
@@ -2089,6 +2203,54 @@ async def test_storageapi_read_file_content_retries_grpc_stream_reset(monkeypatc
     assert Stats.get().get_stat(StatType.GRPC_RETRY) == 1
 
 
+@pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.asyncio
+async def test_storageapi_read_file_content_reports_missing_file_without_partial_bytes(partial):
+    storage = StorageAPIStorageGRPC("0.0.0-test", False, throttling_params=ThrottlingParameters())
+    storage._fileobject_api = SimpleNamespace(ReadFromAddress=object())
+    storage._fileobject_msgs = SimpleNamespace(
+        ReadFromAddressRequest=lambda resource_address: SimpleNamespace(resource_address=resource_address)
+    )
+    storage._ensure_grpc_stubs = AsyncMock()
+    storage._sanitize_address_for_storage_service = AsyncMock(return_value="https://content.example/fresh-repo/index.jsonl")
+    attempts = 0
+
+    async def missing_stream(*_args, **_kwargs):
+        nonlocal attempts
+        attempts += 1
+        if partial:
+            yield _FakeReply("chunk", chunk=b"incomplete")
+        raise _FakeGrpcError(grpc.StatusCode.NOT_FOUND, "resource not found")
+
+    storage._iterate_grpc = missing_stream
+    assert await storage.read_file_content("https://content.example/fresh-repo/index.jsonl") == (Result.ERROR_NOT_FOUND, b"")
+    assert attempts == 1
+
+
+@pytest.mark.parametrize("grpc_status", [grpc.StatusCode.PERMISSION_DENIED, grpc.StatusCode.INVALID_ARGUMENT, grpc.StatusCode.UNAVAILABLE])
+@pytest.mark.asyncio
+async def test_storageapi_read_file_content_preserves_nonmissing_rpc_failures(monkeypatch, grpc_status):
+    monkeypatch.setenv("WRAPP_STORAGE_API_READ_RETRIES", "1")
+    storage = StorageAPIStorageGRPC("0.0.0-test", False, throttling_params=ThrottlingParameters())
+    storage._fileobject_api = SimpleNamespace(ReadFromAddress=object())
+    storage._fileobject_msgs = SimpleNamespace(
+        ReadFromAddressRequest=lambda resource_address: SimpleNamespace(resource_address=resource_address)
+    )
+    storage._ensure_grpc_stubs = AsyncMock()
+    storage._sanitize_address_for_storage_service = AsyncMock(return_value="https://content.example/file.bin")
+    error = _FakeGrpcError(grpc_status, "read failed")
+
+    async def failing_stream(*_args, **_kwargs):
+        raise error
+        yield
+
+    storage._iterate_grpc = failing_stream
+    with pytest.raises(StorageOperationError, match="Error calling read") as caught:
+        await storage.read_file_content("https://content.example/file.bin")
+    assert caught.value.result == Result.ERROR
+    assert caught.value.__cause__ is error
+
+
 @pytest.mark.asyncio
 async def test_storageapi_read_file_content_respects_read_retries_env(monkeypatch):
     Stats.get().clear()
@@ -2483,6 +2645,42 @@ async def test_STORAGEAPI_list_directory_encodes_and_decodes_resource_addresses(
 
     # File relative address should be decoded plain text (slash in percent-encoded name decoded too)
     assert file_entry.relative_path == "Banner/Media (1).jpg"
+
+
+@pytest.mark.parametrize(
+    "grpc_status, expected_result",
+    [
+        (grpc.StatusCode.NOT_FOUND, Result.ERROR_NOT_FOUND),
+        (grpc.StatusCode.PERMISSION_DENIED, Result.ERROR),
+        (grpc.StatusCode.INVALID_ARGUMENT, Result.ERROR),
+        (grpc.StatusCode.UNAVAILABLE, Result.ERROR),
+    ],
+)
+@pytest.mark.asyncio
+async def test_storageapi_list_directory_preserves_missing_folder_result(monkeypatch, grpc_status, expected_result):
+    monkeypatch.setenv("WRAPP_STORAGE_API_READ_RETRIES", "1")
+    storage = StorageAPIStorageGRPC("0.0.0-test", False, throttling_params=ThrottlingParameters())
+    storage._filefolder_api = SimpleNamespace(ListStat=object())
+    storage._filefolder_msgs = SimpleNamespace(
+        FolderAddress=lambda uri: SimpleNamespace(uri=uri), ListStatRequest=lambda folder: SimpleNamespace(folder=folder)
+    )
+    storage._ensure_grpc_stubs = AsyncMock()
+    storage._sanitize_address_for_storage_service = AsyncMock(return_value="https://content.example/package/.metadata/dependencies")
+    error = _FakeGrpcError(grpc_status, "listing failed")
+    attempts = 0
+
+    async def failing_stream(*_args, **_kwargs):
+        nonlocal attempts
+        attempts += 1
+        raise error
+        yield
+
+    storage._iterate_grpc = failing_stream
+    with pytest.raises(StorageOperationError, match="Error calling list_directory") as caught:
+        _ = [entry async for entry in storage.list_directory("https://content.example/package/.metadata/dependencies")]
+    assert caught.value.result == expected_result
+    assert caught.value.__cause__ is error
+    assert attempts == 1
 
 
 def test_STORAGEAPI_encode_resource_address_normalises_backslash():

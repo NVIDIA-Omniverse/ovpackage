@@ -587,43 +587,50 @@ async def test_get_nucleus_hash_not_found_does_not_retry():
 
 @pytest.mark.asyncio
 async def test_delete_identity_nucleus_hash_uses_opaque_identity():
-    """Identity metadata uses the opaque identity byte-for-byte, without URL encoding."""
+    """Clear both identity fields using the opaque identity byte-for-byte."""
     backend = _make_backend()
     _wire_metadata_stubs(backend)
+    backend._metadata_msgs = md_pb2_v1alpha
 
-    captured = {}
+    captured = []
 
     async def fake_run_grpc(throttler, method, request, **kwargs):
-        captured["method"] = method
-        captured["request"] = request
+        captured.append((method, request))
         return SimpleNamespace()
 
     with patch.object(backend, "_run_grpc", side_effect=fake_run_grpc):
         await backend._delete_nucleus_hash_for_identity("opaque identity token")
 
-    assert captured["method"] is backend._metadata_api.DeleteMetadata
-    assert captured["request"] == "delete-req"
-    backend._metadata_msgs.DeleteMetadataRequest.assert_called_once_with(
-        uri="opaque identity token",
-        user_metadata_key=NUCLEUS_HASH_METADATA_KEY,
-    )
+    assert len(captured) == 2
+    assert all(method is backend._metadata_api.DeleteMetadata for method, _request in captured)
+    assert [(request.uri, request.user_metadata_key) for _method, request in captured] == [
+        ("opaque identity token", "hash_sha-256-flat-1m"),
+        ("opaque identity token", "nv-omniverse-nucleus-hash"),
+    ]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("code", [grpc.StatusCode.NOT_FOUND, grpc.StatusCode.UNIMPLEMENTED])
-async def test_delete_nucleus_hash_tolerates_missing_key(caplog, code):
-    """NOT_FOUND / UNIMPLEMENTED mean 'nothing to delete' and are silently accepted."""
+@pytest.mark.parametrize("missing_key", ["hash_sha-256-flat-1m", "nv-omniverse-nucleus-hash"])
+async def test_delete_nucleus_hash_tolerates_missing_key(caplog, code, missing_key):
+    """A missing field must not prevent clearing the other supported field."""
     backend = _make_backend()
     _wire_metadata_stubs(backend)
+    backend._metadata_msgs = md_pb2_v1alpha
     caplog.set_level(logging.WARNING, logger="omni.wrapp")
+    keys = []
 
     async def fake_run_grpc(throttler, method, request, **kwargs):
-        raise _make_grpc_error(code, "no such key")
+        keys.append(request.user_metadata_key)
+        if request.user_metadata_key == missing_key:
+            raise _make_grpc_error(code, "no such key")
+        return SimpleNamespace()
 
     with patch.object(backend, "_run_grpc", side_effect=fake_run_grpc):
         await backend._delete_nucleus_hash_for_identity("identity-token")
 
     assert "Failed to delete nucleus hash metadata" not in caplog.text
+    assert keys == ["hash_sha-256-flat-1m", "nv-omniverse-nucleus-hash"]
 
 
 @pytest.mark.asyncio
@@ -711,7 +718,7 @@ async def test_metadata_calls_and_retries_are_counted_in_stats():
     with patch.object(backend, "_run_grpc", side_effect=fake_delete_run_grpc):
         await backend._delete_nucleus_hash_for_identity("identity-token")
 
-    assert Stats.get().get_stat(StatType.DELETE_METADATA_ASYNC) == 1
+    assert Stats.get().get_stat(StatType.DELETE_METADATA_ASYNC) == 2
     assert Stats.get().get_stat(StatType.SET_METADATA_ASYNC) == 0
     assert Stats.get().get_stat(StatType.GET_METADATA_ASYNC) == 0
 
@@ -1001,6 +1008,114 @@ async def test_negotiate_metadata_unavailable():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "metadata, expected_hash",
+    [
+        ({"nv-omniverse-nucleus-hash": "sha-256-flat;1048576;" + "a" * 64}, "sha-256-flat;1048576;" + "a" * 64),
+        ({"hash_sha-256-flat-1m": "a" * 64}, "sha-256-flat;1048576;" + "a" * 64),
+        (
+            {"nv-omniverse-nucleus-hash": "sha-256-flat;1048576;" + "a" * 64, "hash_sha-256-flat-1m": "a" * 64},
+            "sha-256-flat;1048576;" + "a" * 64,
+        ),
+        ({}, None),
+        ({"nv-omniverse-nucleus-hash": 123}, None),
+        ({"hash_sha-256-flat-1m": 123}, None),
+        ({"hash_sha-256-flat-1m": ""}, None),
+        ({"hash_sha-256": "a" * 64, "hash_blake3": "a" * 64}, None),
+    ],
+    ids=["wrapp", "clientlib", "both-agree", "absent", "wrapp-non-string", "clientlib-non-string", "clientlib-empty", "other-algorithms"],
+)
+async def test_get_nucleus_hash_reads_supported_metadata_schemas(metadata, expected_hash):
+    """Read only the two supported identity keys and normalize their values."""
+    from google.protobuf.json_format import ParseDict
+    from google.protobuf.struct_pb2 import Value
+
+    backend = _make_backend()
+    backend._metadata_msgs = md_pb2_v1alpha
+    backend._metadata_api = MagicMock()
+    response = md_pb2_v1alpha.GetMetadataResponse(
+        user_metadata={key: md_pb2_v1alpha.UserMetadataValue(value=ParseDict(value, Value())) for key, value in metadata.items()}
+    )
+    read = AsyncMock(return_value=response)
+    identity = "https://example.com/file.usd?etag=%22version%22&version-id=checkpoint"
+    with patch.object(backend, "_run_grpc", read):
+        result = await backend._get_nucleus_hash_for_identity(identity)
+
+    assert result == expected_hash
+    request = read.await_args.args[2]
+    assert request.uri == identity
+    assert set(request.user_metadata_keys) == {"nv-omniverse-nucleus-hash", "hash_sha-256-flat-1m"}
+    assert len(request.user_metadata_keys) == 2
+
+
+@pytest.mark.asyncio
+async def test_get_nucleus_hash_rejects_conflicting_metadata_hashes():
+    """Conflicting hashes on one identity cannot be selected silently."""
+    from google.protobuf.struct_pb2 import Value
+
+    backend = _make_backend()
+    backend._metadata_msgs = md_pb2_v1alpha
+    backend._metadata_api = MagicMock()
+    response = md_pb2_v1alpha.GetMetadataResponse(
+        user_metadata={
+            "nv-omniverse-nucleus-hash": md_pb2_v1alpha.UserMetadataValue(value=Value(string_value="sha-256-flat;1048576;" + "a" * 64)),
+            "hash_sha-256-flat-1m": md_pb2_v1alpha.UserMetadataValue(value=Value(string_value="b" * 64)),
+        }
+    )
+    with patch.object(backend, "_run_grpc", AsyncMock(return_value=response)):
+        with pytest.raises(StorageOperationError, match="Conflicting Nucleus hash metadata.*identity-token") as error:
+            await backend._get_nucleus_hash_for_identity("identity-token")
+    assert "nv-omniverse-nucleus-hash" in str(error.value)
+    assert "hash_sha-256-flat-1m" in str(error.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("head_identity", ["captured-id", "changed-id", ""], ids=["unchanged", "overwritten", "missing-identity"])
+async def test_legacy_address_hash_requires_unchanged_head(head_identity):
+    """Do not attach a mutable address hash to an identity after head changes."""
+    backend = _make_backend()
+    backend._fileobject_msgs = fo_svc_pb2_v1alpha
+    backend._fileobject_api = MagicMock()
+    legacy_hash = "sha-256-flat;1048576;" + "a" * 64
+    response = SimpleNamespace(resource_info=SimpleNamespace(resource_identity=SimpleNamespace(encoded_identity=head_identity)))
+    recheck = AsyncMock(return_value=response)
+    with (
+        patch.object(backend, "_get_nucleus_hash_for_identity", AsyncMock(return_value=None)),
+        patch.object(backend, "_get_nucleus_hash", AsyncMock(return_value=legacy_hash)),
+        patch.object(backend, "_run_read_grpc_with_retries", recheck),
+    ):
+        result = await backend._get_nucleus_hash_for_head("https://example.com/file.usd", "captured-id")
+    assert result == (legacy_hash if head_identity == "captured-id" else None)
+    assert recheck.await_args.args[2].resource_address == "https://example.com/file.usd"
+
+
+@pytest.mark.asyncio
+async def test_legacy_address_hash_is_discarded_if_head_recheck_fails():
+    """An optional hash lookup must not trust an address after a failed recheck."""
+    backend = _make_backend()
+    backend._fileobject_msgs = fo_svc_pb2_v1alpha
+    backend._fileobject_api = MagicMock()
+    with (
+        patch.object(backend, "_get_nucleus_hash_for_identity", AsyncMock(return_value=None)),
+        patch.object(backend, "_get_nucleus_hash", AsyncMock(return_value="sha-256-flat;1048576;" + "a" * 64)),
+        patch.object(backend, "_run_read_grpc_with_retries", AsyncMock(side_effect=_make_grpc_error(grpc.StatusCode.NOT_FOUND))),
+    ):
+        assert await backend._get_nucleus_hash_for_head("https://example.com/file.usd", "captured-id") is None
+
+
+@pytest.mark.asyncio
+async def test_legacy_address_hash_lookup_requests_only_wrapp_key():
+    """Legacy address metadata is read using the old WRAPP key only."""
+    backend = _make_backend()
+    backend._metadata_msgs = md_pb2_v1alpha
+    backend._metadata_api = MagicMock()
+    read = AsyncMock(return_value=md_pb2_v1alpha.GetMetadataResponse())
+    with patch.object(backend, "_run_grpc", read):
+        assert await backend._get_nucleus_hash("https://example.com/file.usd") is None
+    assert list(read.await_args.args[2].user_metadata_keys) == ["nv-omniverse-nucleus-hash"]
+
+
+@pytest.mark.asyncio
 async def test_get_nucleus_hash_returns_hash():
     """_get_nucleus_hash returns the stored hash when the Metadata API has it."""
     from google.protobuf.struct_pb2 import Value
@@ -1123,8 +1238,8 @@ async def test_set_identity_nucleus_hash_calls_update_metadata():
     assert len(calls) == 1
     req = calls[0]
     assert req.uri == "opaque-identity"
-    assert req.user_metadata_key == NUCLEUS_HASH_METADATA_KEY
-    assert req.user_metadata.string_value == "sha-256-flat;1048576;abc123"
+    assert req.user_metadata_key == "hash_sha-256-flat-1m"
+    assert req.user_metadata.string_value == "abc123"
 
 
 @pytest.mark.asyncio

@@ -35,7 +35,10 @@ from wrapp.datastructures.command_context import (
     context_from_params,
     log_exception_and_raise_exit,
 )
-from wrapp.datastructures.patch import Patch
+from wrapp.datastructures.patch import (
+    STD_PATCH_OPERATION_TYPES,
+    Patch,
+)
 from wrapp.options import (
     AuthOption,
     DebugLevelFlag,
@@ -131,6 +134,12 @@ async def apply_patch(
         p = Patch()
         try:
             await p.load(patch)
+            std_operations = sorted({op.operation_type.value for op in p.ops.operations if op.operation_type in STD_PATCH_OPERATION_TYPES})
+            if std_operations:
+                raise FailedCommand(
+                    f"Patch {patch} holds operations of the std commands ({', '.join(std_operations)}), which apply-patch "
+                    "does not apply. Apply it with wrapp.std.std_apply_patch"
+                )
             if not await p.execute(context=context, scheduler=scheduler):
                 raise FailedPatchCommand(f"Errors during applying patch {patch}. Check log for details.", patch=p)
         finally:

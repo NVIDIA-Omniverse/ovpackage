@@ -888,12 +888,12 @@ class TestNormalizeHttpUrl:
 
         # Real-world CloudFront URL patterns
         assert (
-            _normalize_http_url("https://d24kyioasbugw4.cloudfront.net/repo/package/1.0.0/")
-            == "https://d24kyioasbugw4.cloudfront.net/repo/package/1.0.0"
+            _normalize_http_url("https://d1111111111111.cloudfront.net/repo/package/1.0.0/")
+            == "https://d1111111111111.cloudfront.net/repo/package/1.0.0"
         )
         assert (
-            _normalize_http_url("HTTPS://D24KYIOASBUGW4.CLOUDFRONT.NET/repo/package/1.0.0/../2.0.0")
-            == "https://d24kyioasbugw4.cloudfront.net/repo/package/2.0.0"
+            _normalize_http_url("HTTPS://D1111111111111.CLOUDFRONT.NET/repo/package/1.0.0/../2.0.0")
+            == "https://d1111111111111.cloudfront.net/repo/package/2.0.0"
         )
 
 
@@ -946,8 +946,8 @@ class TestIsUrlPointingToSubUrl:
         from wrapp.utils.storage import is_url_pointing_to_sub_url
 
         # Real-world CloudFront URL patterns used in redirect packages
-        base = "https://d24kyioasbugw4.cloudfront.net/repo/package/1.0.0"
-        full = "https://d24kyioasbugw4.cloudfront.net/repo/package/1.0.0/data/file.usd"
+        base = "https://d1111111111111.cloudfront.net/repo/package/1.0.0"
+        full = "https://d1111111111111.cloudfront.net/repo/package/1.0.0/data/file.usd"
         assert await is_url_pointing_to_sub_url(base, full)
 
     @pytest.mark.asyncio

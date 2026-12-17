@@ -126,7 +126,7 @@ logger = logging.getLogger("omni.wrapp")
 @capture_auth
 @async_typer
 async def freeze_command(
-    source: str = typer.Argument(..., help="source URL to copy, e.g. omniverse://localhost/assets/lib1"),
+    source: str = typer.Argument(..., help="source URL to copy, e.g. ./assets/lib1"),
     dest_dir: str = typer.Argument(..., help="destination URL to copy to, another omniverse URL or file URL like file:///c:/tmp/build_dir"),
     catalog: bool = CatalogOptionFlag,
     overwrite: bool = OverwriteFlag,

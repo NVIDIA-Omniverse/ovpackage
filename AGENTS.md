@@ -42,6 +42,6 @@ Go to [`skills/ovpackage-expert/SKILL.md`](skills/ovpackage-expert/SKILL.md). It
 
 ## Validating Changes
 
-Activate the project `.venv` before Python commands. Install `.[local,test]` and run `make test`; emulator-backed backend tests also need the backend extras and Docker Compose. The smallest end-to-end check is the [getting started](docs/getting-started.md) flow with its expected output. Distinguish what you ran from remote-backend coverage you skipped.
+Activate the project `.venv` before Python commands. Install `.[test]` and run `make test`; emulator-backed backend tests also need the backend extras and Docker Compose. The smallest end-to-end check is the [getting started](docs/getting-started.md) flow with its expected output. Distinguish what you ran from remote-backend coverage you skipped.
 
 Keep links between the README, docs, and skills valid, and keep public documentation free of private hosts, internal issue identifiers, and credentials. Follow [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md); a documentation change does not authorize a release, publication, or merge.

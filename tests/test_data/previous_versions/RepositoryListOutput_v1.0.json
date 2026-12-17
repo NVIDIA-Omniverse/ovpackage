@@ -1,0 +1,21 @@
+{
+    "format_version": {
+        "version_string": "1.0"
+    },
+    "packages": [
+        {
+            "package_url": "https://example.com/packages/.packages/material-library",
+            "versions": [
+                "2026.1",
+                "2026.2"
+            ]
+        },
+        {
+            "package_url": "file:///data/repo/.packages/scene",
+            "versions": [
+                "draft",
+                "release"
+            ]
+        }
+    ]
+}

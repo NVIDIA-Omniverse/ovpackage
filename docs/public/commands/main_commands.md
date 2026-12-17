@@ -9,3 +9,4 @@ These commands cover the core package lifecycle:
 - [Check](check.md)
 - [List Repo](list-repo.md)
 - [Mirror](mirror.md)
+- [Std Import](std-import.md)

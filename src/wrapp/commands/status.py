@@ -23,8 +23,8 @@ from typing import (
     Union,
 )
 
-import rich
 import typer
+from rich.console import Console
 from rich.table import Table
 
 from wrapp.utils.api_marker import wrapp_public_api
@@ -46,6 +46,10 @@ from ..datastructures.ignore import (
     IgnoreEvaluator,
     create_ignore_eval_from_params,
 )
+from ..datastructures.inspection_output import (
+    WorkspaceStatusEntry,
+    WorkspaceStatusOutput,
+)
 from ..datastructures.workspace_analysis import (
     PackageStatusItem,
     PackageStatusItemType,
@@ -57,6 +61,7 @@ from ..options import (
     DebugLevelFlag,
     FileTransferJobsNumber,
     IgnoreFileOption,
+    InspectionOutputFormat,
     InteractiveAuthFlag,
     JobsNumber,
     JsonLoggingFlag,
@@ -92,8 +97,8 @@ logger = logging.getLogger("omni.wrapp")
 @async_typer
 async def status_command(
     wrapp_file: str,
-    output_format: LsOutputFormat = typer.Option(
-        LsOutputFormat.normal,
+    output_format: InspectionOutputFormat = typer.Option(
+        InspectionOutputFormat.normal,
         "--output-format",
         "--of",
         case_sensitive=False,
@@ -120,12 +125,31 @@ async def status_command(
         wrapp_cli_scheduler = WrappSchedulerCLI(params=scheduler_params)
         async with wrapp_cli_scheduler as scheduler:
             dirty_packages, errors_per_package = await status(wrapp_file, ignores=ignore_file, context=context, scheduler=scheduler)
+            if output_format == InspectionOutputFormat.json:
+                output = WorkspaceStatusOutput(
+                    clean=not dirty_packages,
+                    dirty_packages=dirty_packages,
+                    issues=[
+                        WorkspaceStatusEntry(
+                            package_name=issue.package_name,
+                            absolute_wrapp_file_path=issue.absolute_wrapp_file_path,
+                            status_message=issue.status_message,
+                            status_item_type=issue.status_item_type.value,
+                        )
+                        for package in dirty_packages
+                        for issue in errors_per_package[package]
+                    ],
+                )
+                print(output.model_dump_json())
+                if dirty_packages:
+                    raise typer.Exit(1)
+                return
             if len(dirty_packages) > 0:
                 if output_format == LsOutputFormat.normal:
                     output_table = Table(box=None)
                     output_table.add_column("Package")
                     output_table.add_column("Modification summary")
-                elif output_format == LsOutputFormat.TSV:
+                elif output_format.value in ("tsv", "long-tsv"):
                     print("\t".join(["Package", "Error Type", "Description", "Wrapp file URL"]))
                 for package in dirty_packages:
                     if output_format == LsOutputFormat.short:
@@ -135,7 +159,7 @@ async def status_command(
                         # Normal format, print a nice table with two columns and a summary
                         name = errors_per_package[package][0].package_name
                         output_table.add_row(name, generate_error_summary(errors_per_package[package]))
-                    elif output_format == LsOutputFormat.TSV:
+                    elif output_format.value in ("tsv", "long-tsv"):
                         # The TSV format gets the full details for each error
                         for error in errors_per_package[package]:
                             print("\t".join([error.package_name, error.status_item_type, error.status_message, package]))
@@ -143,10 +167,7 @@ async def status_command(
                         raise Exception(f"Unknown output format: {output_format}")
 
                 if output_format == LsOutputFormat.normal:
-                    if wrapp_cli_scheduler.cli_progress_reporter() is not None:
-                        wrapp_cli_scheduler.cli_progress_reporter().live_display().console.print(output_table)
-                    else:
-                        rich.Console().print(output_table)
+                    Console().print(output_table)
                 raise typer.Exit(1)
             else:
                 if output_format == LsOutputFormat.normal:

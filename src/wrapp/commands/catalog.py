@@ -92,10 +92,7 @@ from wrapp.utils.coro import (
     force_wrapp_thread,
 )
 from wrapp.utils.ensure_scheduler import ensure_scheduler
-from wrapp.utils.nucleus_hash import (
-    calc_nucleus_hash_from_stream,
-    calc_package_standard_hashes_from_stream,
-)
+from wrapp.utils.nucleus_hash import calc_nucleus_hash_from_stream
 from wrapp.utils.scheduler_task_node import (
     SchedulerTaskGroupNode,
     SchedulerTreeNode,
@@ -483,7 +480,11 @@ class CatalogBuilder:
         command_params: CommandParameters = CommandParameters(),
         error_raises_exception=True,
         content_hashes: Optional[List[ContentHashAlgorithm]] = None,
+        *,
+        paths_only: bool = False,
     ):
+        # Internal preflight mode reuses traversal without inspecting file contents.
+        self._paths_only = paths_only
         self.verbose = command_params.verbose
         self.checkpoints = checkpoints
         self.local_hash = local_hash
@@ -494,7 +495,7 @@ class CatalogBuilder:
         self.content_hashes_map: Dict[str, Dict[str, str]] = {}
         self.hash_cache: Optional[HashCache] = None
         self.progress_stats: ProgressStats_Catalog = ProgressStats_Catalog(self)
-        if command_params.hash_cache_file is not None:
+        if not paths_only and command_params.hash_cache_file is not None:
             if verbose:
                 logger.info(f"loading hash cache from {command_params.hash_cache_file}")
             self.hash_cache = HashCache(command_params.hash_cache_file, verbose=command_params.verbose)
@@ -517,6 +518,11 @@ class CatalogBuilder:
         *,
         file_url: Optional[AbsoluteUrl] = None,
     ) -> None:
+        if self._paths_only:
+            self.result_list.append(
+                CatalogItem(relative_path=relative.relative_path, source_path=(file_url or base.append(relative)).absolute_url)
+            )
+            return
         assert item.modified_time is not None
         assert item.size is not None
         self.progress_stats.files_found += 1
@@ -692,7 +698,9 @@ class CatalogBuilder:
     ) -> None:
         source_url = base_url.append(source_dir)
         need_manual_recurse = False
-        if wrapp_list_file_tree_supported(source_url.absolute_url):
+        # Create's path preflight must prune ignored directories just like
+        # freeze, including predicates evaluated against absolute addresses.
+        if not self._paths_only and wrapp_list_file_tree_supported(source_url.absolute_url):
             items_generator = wrapp_list_file_tree(source_url.absolute_url)
         else:
             items_generator = wrapp_list_directory(source_url.absolute_url)
@@ -701,7 +709,7 @@ class CatalogBuilder:
             new_source_url: RelativePath = source_dir.append(RelativePath(relative_path=item.relative_path))
             source_file = base_url.append(new_source_url)
             if not item_is_ignored(
-                source_dir.relative_path,
+                source_url.absolute_url if self._paths_only else source_dir.relative_path,
                 RelativePath(relative_path=item.relative_path).relative_path,
                 ignore_rules,
             ):
@@ -748,6 +756,7 @@ class CatalogBuilder:
                 size=filesize,
                 resource_identity_v2=resource_identity,
                 modified_time=modified_time,
+                hashes=extra_hashes or None,
             )
         )
 
@@ -847,7 +856,9 @@ class CatalogBuilder:
                         overwrite=True,
                     )
                 if result != Result.OK:
-                    source_description = url.absolute_url if serialized_identity is None else repr(resource_identity)
+                    source_description = (
+                        url.absolute_url if serialized_identity is None else f"{url.absolute_url} (identity {serialized_identity!r})"
+                    )
                     raise FailedCommand(f"Failed to read '{source_description}' for hash calculation: {result}")
                 tmp.write_completed()
                 self.progress_stats.files_downloaded += 1
@@ -916,6 +927,9 @@ class CatalogBuilder:
         """Compute any requested extra content hashes for a local file (single read per algorithm)."""
         hashes: Dict[str, str] = {}
         if ContentHashAlgorithm.PACKAGE_STANDARD in self._content_hashes:
+            # Imported here, not at the top: ``wrapp.std`` imports the std commands, which import ``wrapp.commands``.
+            from wrapp.std.stream_hash import calc_package_standard_hashes_from_stream
+
             with open(path, "rb") as f:
                 package_standard_hashes, _ = calc_package_standard_hashes_from_stream(f)
             hashes.update(package_standard_hashes)

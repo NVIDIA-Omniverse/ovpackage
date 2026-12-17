@@ -68,6 +68,21 @@ class LsOutputFormat(str, Enum):
         return self.value
 
 
+class InspectionOutputFormat(str, Enum):
+    """Output formats for workspace inspection, including structured JSON."""
+
+    TSV = "tsv"
+    long_tsv = "long-tsv"
+    normal = "normal"
+    short = "short"
+    json = "json"
+
+
+class RepoOutputFormat(str, Enum):
+    normal = "normal"
+    json = "json"
+
+
 def parse_auth_param(param: str) -> str:
     if not param.split(",")[0]:
         raise typer.BadParameter("The server URL in an auth parameter cannot be empty!")
@@ -150,7 +165,7 @@ CanonicalSourceOption = typer.Option(
     "--canonical-source",
     "--cs",
     envvar="WRAPP_CANONICAL_SOURCE",
-    help="Record this canonical base URL as the source/repository provenance in written .wrapp files "
+    help="Record this nonempty canonical base path or URL as the source/repository provenance in written .wrapp files "
     "instead of the internal address (e.g. https://simready.nvidia.com). Mutually exclusive with --strip-source.",
 )
 DedupFlag = typer.Option(
@@ -249,7 +264,7 @@ PublishRedirectCanonicalSourceOption = typer.Option(
     "--canonical-source",
     "--cs",
     envvar="WRAPP_CANONICAL_SOURCE",
-    help="Record this canonical base URL as the source provenance in written .wrapp files instead of the internal address "
+    help="Record this nonempty canonical base path or URL as the source provenance in written .wrapp files instead of the internal address "
     "(e.g. https://simready.nvidia.com). The repository field remains the redirect repository. "
     "Mutually exclusive with --strip-source.",
 )

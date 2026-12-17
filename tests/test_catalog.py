@@ -482,20 +482,6 @@ async def test_catalog_api_params_failures_file_list_file(
     await catalog_api_params_failures(fails, root, file_list)
 
 
-def test_is_prefix_of_any_but_not_only_exact_match():
-    # Simple unit test for the Catalog._is_prefix_of_any function
-    sorted_paths = sorted({"f1/f1_1/X.txt", "f1/f1_1", "f2/f2_1/X.txt", "f2/f2_1", "f3/f3_1"})
-    assert Catalog._is_prefix_of_any_but_not_only_exact_match("f1/", sorted_paths)
-    assert Catalog._is_prefix_of_any_but_not_only_exact_match("f1/f1_1", sorted_paths)
-    assert Catalog._is_prefix_of_any_but_not_only_exact_match("f2/f2_1", sorted_paths)
-    assert Catalog._is_prefix_of_any_but_not_only_exact_match("f3", sorted_paths)
-    assert Catalog._is_prefix_of_any_but_not_only_exact_match("f3/", sorted_paths)
-    assert not Catalog._is_prefix_of_any_but_not_only_exact_match("f3/f1_1", sorted_paths)
-    assert not Catalog._is_prefix_of_any_but_not_only_exact_match("f4/f1_1", sorted_paths)
-    assert not Catalog._is_prefix_of_any_but_not_only_exact_match("f0", sorted_paths)
-    assert not Catalog._is_prefix_of_any_but_not_only_exact_match("f1_1", sorted_paths)
-
-
 def test_update_source_paths_rewrites_resource_identity_OMPE_92178():
     # Regression test for OMPE-92178: _update_source_paths must rewrite
     # resource_identity along with source_path. Otherwise mirror/import end up

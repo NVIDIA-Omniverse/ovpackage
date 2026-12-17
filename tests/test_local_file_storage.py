@@ -82,6 +82,44 @@ def test_list_entry_preserves_literal_posix_backslashes_OMPE100308():
     assert entry.relative_path == r"a\b.txt"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["stat", "list_directory", "list_file_tree"])
+async def test_entry_file_type_is_a_snapshot_without_property_io(local_storage, tmp_path, monkeypatch, operation):
+    regular = tmp_path / "regular.txt"
+    regular.write_bytes(b"data")
+    (tmp_path / "folder").mkdir()
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(tmp_path / "pipe")
+    links = {}
+    try:
+        (tmp_path / "file-link").symlink_to(regular)
+        links["file-link"] = True
+        (tmp_path / "folder-link").symlink_to(tmp_path / "folder", target_is_directory=True)
+        links["folder-link"] = False
+    except OSError:
+        pass  # Windows may require privileges for native symlinks.
+    with mock.patch("wrapp.utils.storage_impls.local_file_storage.assert_is_wrapp_thread"):
+        if operation == "stat":
+            results = [await local_storage.stat(str(path)) for path in tmp_path.iterdir()]
+            assert all(result == Result.OK for result, _entry in results)
+            entries = [entry for _result, entry in results]
+        else:
+            entries = [entry async for entry in getattr(local_storage, operation)(str(tmp_path))]
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("file-type property performed filesystem I/O")
+
+    with monkeypatch.context() as guard:
+        guard.setattr(os, "stat", forbidden)
+        guard.setattr(os.path, "isfile", forbidden)
+        assert {entry.relative_path: entry.is_regular_file for entry in entries} == {
+            "regular.txt": True,
+            "folder": False,
+            **({"pipe": False} if hasattr(os, "mkfifo") else {}),
+            **links,
+        }
+
+
 class TestUrlToPath:
     """Tests for the _url_to_path method."""
 

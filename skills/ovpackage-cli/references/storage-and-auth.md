@@ -1,6 +1,6 @@
 # Storage Systems & Authentication
 
-ovpackage has six storage backends. Five are commonly used; the sixth (Storage API) is optional and service-specific.
+ovpackage supports the backends below. Availability depends on installed extras; use `ovpackage version` to inspect the current environment. Storage API is a separate service backend.
 
 | Backend | URL scheme | Requires server | Notes |
 |---------|-----------|-----------------|-------|
@@ -8,6 +8,8 @@ ovpackage has six storage backends. Five are commonly used; the sixth (Storage A
 | **Azure** | `https://<account>.blob.core.windows.net/...` | No (Azure) | Object storage via azure-storage-blob |
 | **GCS** | `gs://bucket-name/...` | No (GCP) | Object storage via google-cloud-storage. Install with `pip install ovpackage[gcs]` |
 | **Nucleus** | `omniverse://hostname/...` | Yes (Nucleus server) | Nucleus file server |
+| **HTTP/HTTPS** | `http://...`, `https://...` | Yes (HTTP server) | Read-only; install `ovpackage[http]` |
+| **Hugging Face** | `hf://datasets/owner/repo/path` | No (dataset hosting) | Read-only; install `ovpackage[huggingface]` |
 | **Local** | `file:///...`, bare paths | No | Local filesystem |
 | **Storage API** | Service-specific schemes | Yes (gRPC service) | Optional service-specific backend; **not Nucleus** |
 
@@ -24,8 +26,9 @@ https://distribution-id.cloudfront.net/path/to/data
 ```
 
 - `s3://` and `https://...amazonaws.com` use boto3 directly
-- `https://...cloudfront.net` uses the client library (read-only CDN)
-- HTTP (not HTTPS) is only acceptable for local test endpoints like MinIO (`http://localhost:9000`)
+- Generic HTTP/HTTPS and CloudFront URLs use the read-only HTTP backend; recognized cloud URLs use the installed cloud backend, with read-only HTTP fallback when unavailable.
+- HTTP supports stat, download, and HTML directory listings when the server provides them. Publishing, deletion, and immutable checkpoint identities are unavailable; use HTTPS for remote services.
+- Hugging Face dataset URLs are read-only and support commit-pinned revisions. Set `OVPACKAGE_HUGGINGFACE_TOKEN` or pass `--auth hf://datasets/owner/repo,TOKEN` for private datasets.
 
 ### Azure Blob Storage
 
@@ -56,7 +59,7 @@ local_folder                          # no scheme = local path
 file:relative_folder                  # relative path
 ```
 
-Any URL without a recognized scheme is treated as a local file path.
+Bare paths and `file:` URLs use local storage; unsupported URL schemes fail routing.
 
 ---
 
@@ -232,7 +235,7 @@ ovpackage create ... --progress-report off
 | `OVPACKAGE_DESTINATION_REPO` | Default destination repo for mirror |
 | `OVPACKAGE_JOBS` | Parallel storage operations (default 200) |
 | `OVPACKAGE_IGNORE_FILE` | Default ignore file path |
-| `OVPACKAGE_LOG_FILE` | Log file path (default `ovpackage.log`) |
+| `OVPACKAGE_LOG_FILE` | Log file path (default `wrapp.log`) |
 | `OVPACKAGE_PROGRESS_REPORT` | Progress verbosity: `off\|normal\|verbose` |
 | `OVPACKAGE_HASH_CACHE_FILE` | Local hash cache file for catalog |
 | `OVPACKAGE_S3_MULTIPART_THRESHOLD` | Multipart upload threshold in bytes |

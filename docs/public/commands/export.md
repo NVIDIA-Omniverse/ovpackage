@@ -20,7 +20,7 @@ them into the archive verbatim; it does not regenerate or re-hash them. Those
 sidecars are metadata companions and are not package catalog content. See
 package standard sidecars.
 
-Use `--strip-source` or `--canonical-source <url>` to keep internal source
+Use `--strip-source` or `--canonical-source <address>` to keep internal source
 addresses out of the exported `.wrapp` file. See
 source provenance options for details.
 

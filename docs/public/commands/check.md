@@ -7,19 +7,22 @@ The check command checks repository package catalogs. Entries without
 sizes at their source addresses against the recorded catalog values. The
 deprecated `resource_identity` field does not bypass this content check.
 
-For identity-backed entries, the recorded version is authoritative; changes at
-the mutable source address do not invalidate that version.
+For entries with `resource_identity_v2`, `check` downloads the recorded
+version to a temporary local file and verifies the downloaded hash and size
+against the catalog. Temporary files are deleted after verification; package
+content and metadata are not modified. Changes at the mutable source address
+do not invalidate a recorded version that still serves the correct bytes.
+Unavailable or invalid identities and content mismatches are reported as check
+failures. Identity reads never fall back to the mutable source address.
 
-**Current limitation:** `check` trusts recorded v2 identities and checks
-catalog structure without testing whether those identities remain available.
-A successful check is therefore not an availability audit. Applications must
-not rely on malformed or unavailable identities passing `check`; this
-limitation is not a guarantee that identity validation will always be skipped.
-Actual reads using v2 fail if the token cannot be resolved; they never fall
-back to the address.
+Every identity-backed entry is downloaded on every check, so checking these
+packages requires bandwidth and temporary disk space for their content.
+`--recursive` applies the same verification to dependency packages.
 
-Use `--hash-cache-file` (`--hcf`) to speed up repeated content checks by caching
-file hashes between runs. See generic parameters for details.
+Use `--hash-cache-file` (`--hcf`) to speed up repeated checks of legacy
+entries by caching file hashes between runs. Identity-backed entries always
+verify the downloaded bytes and do not use cached hashes. See
+generic parameters for details.
 
 Use `--file-transfer-jobs` (`--ftj`) to control the number of concurrent file
 transfers when checking content against a Storage API backend.

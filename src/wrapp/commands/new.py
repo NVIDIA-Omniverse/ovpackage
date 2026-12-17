@@ -120,7 +120,7 @@ async def new_command(
     \n\n
     Example:
     \n\n
-        wrapp new vegetation_assets 1.0.0 omniverse://localhost/asset_library/vegetation
+        wrapp new vegetation_assets 1.0.0 ./asset_library/vegetation
     """
 
     if destination is None:

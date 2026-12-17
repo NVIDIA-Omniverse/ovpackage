@@ -3,6 +3,10 @@
 ovpackage supports multiple storage systems. This section covers the supported URL formats,
 configuration options, and authentication methods for each.
 
+For filenames containing spaces, parentheses, or percent signs, see
+catalog path quoting for native path inputs, escaped URL addresses, and
+the distinction between catalog `source_path` and `relative_path` values.
+
 ## Supported Storage and URL Formats
 
 ovpackage supports read-only HTTP/HTTPS resources, Nucleus servers, S3 buckets, Azure containers/blobs, Google Cloud Storage buckets, Hugging Face dataset repositories, Storage API services, and the local file system:
@@ -147,6 +151,8 @@ for inspection and cleanup instructions.
 
 ```
 **Local file system**
+    Local filesystem support is included in the base installation (`python -m pip install ovpackage`); no extra is required.
+
     Data on the local file system can be accessed using `file://localhost/....` or `file:///...` URLs.
     Any path without a scheme is interpreted as a file path, so you can simply specify `local_folder`.
     ovpackage also accepts `file:local_folder` and treats it as a local directory.
@@ -176,6 +182,28 @@ for inspection and cleanup instructions.
     No user configuration is required. ovpackage negotiates Metadata API availability during
     connection and uses it transparently. Hashes are stored on `write` and `copy`
     operations and retrieved on `stat`.
+
+    Writes and copies store `hash_sha-256-flat-1m` with a raw hex digest on
+    the exact resource identity, matching clientlib's Nucleus-hash format.
+    Identity reads request this key and the earlier ovpackage identity key,
+    `nv-omniverse-nucleus-hash` (`sha-256-flat;1048576;<hex>`). The raw
+    digest is converted to ovpackage's internal format. If both identity hashes
+    disagree, the operation raises `StorageOperationError`.
+    When invalidating an untrusted hash, ovpackage clears both identity fields
+    so a legacy identity value cannot survive and be returned by a later read.
+
+    ovpackage 2.3.1 and earlier stored `nv-omniverse-nucleus-hash` on resource
+    addresses. For current-head operations, ovpackage falls back to this address
+    key only when no identity hash is available. Before using it with a
+    captured identity, ovpackage checks that the head identity has not changed
+    during the lookup; an unsuccessful recheck discards the legacy hash.
+    Explicit checkpoint reads and copies use identity metadata only.
+
+    The address hash is an advisory compatibility cache for repositories
+    whose legacy metadata tracks head content. The identity check detects
+    concurrent overwrites, but cannot detect already-stale address metadata
+    left by another writer. Identity metadata takes precedence over address
+    metadata. New writes do not update the legacy address key.
 
     When the Metadata service is not available on the server, ovpackage continues to operate
     normally but cannot provide server-side content hashes for Storage API files. In that
@@ -297,6 +325,12 @@ During `ovpackage.initialize()` (or `ContextManager.__aenter__`):
 4. **Lazy initialization** — If eager init was skipped, the first storage operation on a
    Storage API URL triggers `_ensure_grpc_stubs()`, which performs the same discovery,
    connect, negotiate, and route-fetch sequence on demand.
+
+Identity operations complete discovery for configured services whose identity routes
+are still unknown before choosing a backend. This retries initialization deferred
+until command credentials are available. Concurrent operations wait for route fetching
+to finish. An unresolved identity fails rather than being sent to the first unconnected
+service; a failed service does not block a different known owner or a dedicated backend.
 
 **Protocol negotiation**
 

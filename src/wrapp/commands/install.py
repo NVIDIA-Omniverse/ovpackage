@@ -55,7 +55,6 @@ from wrapp.datastructures.ignore import (
 from wrapp.datastructures.loaded_package import LoadedPackage
 from wrapp.datastructures.package import (
     PackageInfo,
-    _write_package_info,
     add_dependency_to_package,
     is_package_file_name,
     load_package_setup,
@@ -66,7 +65,9 @@ from wrapp.datastructures.package import (
     write_package_info,
 )
 from wrapp.datastructures.package_standard import (
+    copy_package_standard_sidecars,
     is_package_standard_sidecar_path,
+    plan_package_standard_sidecar_copy,
 )
 from wrapp.datastructures.patch import (
     Patch,
@@ -109,6 +110,7 @@ from wrapp.utils.coro import (
     force_wrapp_thread,
 )
 from wrapp.utils.ensure_scheduler import ensure_scheduler
+from wrapp.utils.path_safety import require_safe_destination_paths
 from wrapp.utils.router import Router
 from wrapp.utils.scheduler_task_node import SchedulerTaskGroupNode
 from wrapp.utils.storage import (
@@ -448,7 +450,13 @@ async def install(
 
     # Build targeted file list: only catalog files that exist in source OR ancestor
     # Files that exist ONLY in destination (extras) don't need hashing - they won't be modified
-    paths_in_package = set(source_dict.keys()) | set(ancestor_dict.keys())
+    paths_in_package = source_dict.keys() | ancestor_dict.keys()
+    destination_paths = paths_in_package | {installee_package_file_name}
+    sidecar_plan = None
+    if not context.dry_run:
+        sidecar_plan = await plan_package_standard_sidecar_copy(source_package_file_url)
+        destination_paths.update(sidecar_plan.relative_paths())
+    await require_safe_destination_paths(destination, destination_paths)
 
     destination_exists = await wrapp_url_exists(destination)
     if destination_exists:
@@ -542,7 +550,7 @@ async def install(
         # written_subpackage_paths are the catalog-relative paths actually written here, so we can skip the
         # patch's now-redundant copy of each below.
         written_subpackage_paths = await _write_subpackage_wrapp_files(
-            context, full_source_catalog, destination_normalized, loaded_subpackages, changed_subpackage_paths, scheduler
+            context, full_source_catalog, destination, loaded_subpackages, changed_subpackage_paths, scheduler
         )
 
         # Build patch and run it
@@ -571,12 +579,9 @@ async def install(
         # to a mirror source
         source_setup.repository = source_repository.base_url()
         destination_package_file_url = join_url_path(destination, installee_package_file_name)
-        await _write_package_info(
-            destination_package_file_url,
-            source_setup,
-            context,
-            package_standard_seed_url=source_package_file_url,
-        )
+        await write_package_info(destination_package_file_url, source_setup, context)
+        if sidecar_plan is not None:
+            await copy_package_standard_sidecars(source_package_file_url, destination_package_file_url, context, plan=sidecar_plan)
 
         # Update dependency file if specified
         if package is not None:

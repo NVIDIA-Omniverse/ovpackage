@@ -17,7 +17,6 @@ import logging
 import os
 import tempfile
 import warnings
-from bisect import bisect_left
 from collections import defaultdict
 from datetime import (
     datetime,
@@ -78,6 +77,11 @@ class CatalogItem(BaseModel):
     imply equal content; different tokens do not imply different content.
     """
     modified_time: Optional[datetime] = None  #: Modification time captured with the identity and size; absent in legacy catalogs.
+    hashes: Optional[Dict[str, str]] = None
+    """Hashes of the whole file by algorithm name, as a BOM of the SimReady packaging standard records them:
+    ``sha256`` (hex) and, for files over 1 MiB, ``sha256-first1m``. Independent of ``hash``, which stays the WRAPP
+    hash. Absent unless the catalog was made with these hashes.
+    """
 
     @field_validator("modified_time")
     @classmethod
@@ -99,7 +103,7 @@ class StorageMap(BaseModel):
 class Catalog(WRAPPFileModel):
     """The Catalog contains a bill of materials (BOM) of files at a specific version identified by their relative path relative to the root URL recorded."""
 
-    format_version: WRAPPModelVersion = WRAPPModelVersion(version_string="6.0")
+    format_version: WRAPPModelVersion = WRAPPModelVersion(version_string="6.1")
     root: str  #: Root URL of catalog operation, all relative_path entries of the Item resolve to this
     items: list[CatalogItem]  #: Content of catalog
     storage_map: Optional[
@@ -129,15 +133,6 @@ class Catalog(WRAPPFileModel):
         # even entries with the new name be created on non-migrated catalogs they are now also called
         # with the name the migration used.
         return ".wrapp_preserve_empty_folder"
-
-    @staticmethod
-    def _is_prefix_of_any_but_not_only_exact_match(path, sorted_paths):
-        pos = bisect_left(sorted_paths, path)
-        if pos >= len(sorted_paths):
-            return False
-        if sorted_paths[pos] != path:
-            return sorted_paths[pos].startswith(path)
-        return pos < len(sorted_paths) - 1 and sorted_paths[pos + 1].startswith(path)
 
     @classmethod
     def migrate_major_version(cls, read_data: Catalog_V5_0) -> "Catalog":

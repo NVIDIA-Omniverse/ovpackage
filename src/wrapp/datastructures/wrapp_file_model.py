@@ -32,7 +32,10 @@ from pydantic import (
     ValidationInfo,
     model_validator,
 )
-from pydantic_core import core_schema
+from pydantic_core import (
+    PydanticCustomError,
+    core_schema,
+)
 from typing_extensions import Self
 
 from wrapp.datastructures.command_context import CommandParameters
@@ -241,12 +244,22 @@ class VersionedFileModelBase(BaseModel):
         if "format_version" not in cls.model_fields:
             raise ValueError(f"{cls._file_model_name()} {cls} needs 'format_version' field")
         class_format_version = cls.verify_format_version_field()
+        if cls._format_version_major(data_format_version) > cls._format_version_major(class_format_version):
+            raise PydanticCustomError(
+                "unsupported_format_version",
+                "cannot read version {version} of class {model}. Only versions up to {supported_major}.X are supported. Please upgrade wrapp/ovpackage.",
+                {
+                    "version": str(data_format_version),
+                    "model": cls.__name__,
+                    "supported_major": cls._format_version_major(class_format_version),
+                },
+            )
         try:
             if cls._format_version_major(data_format_version) == cls._format_version_major(class_format_version):
                 # Don't deserialize the version number, it would override the minor version in the class
                 data.pop("format_version")
                 return data
-            elif cls._format_version_major(data_format_version) < cls._format_version_major(class_format_version):
+            else:
                 previous_version_class = cls._lookup_previous_version()
                 if not previous_version_class:
                     raise ValueError(
@@ -259,10 +272,6 @@ class VersionedFileModelBase(BaseModel):
                 # shipped snapshot.
                 previous_version_instance = previous_version_class(**data)
                 instance = cls.migrate_major_version(previous_version_instance)
-            else:
-                raise ValueError(
-                    f"cannot read version {data_format_version} of class {cls}. Only versions up to {cls._format_version_major(class_format_version)}.X are supported."
-                )
             return instance.model_dump()
         except Exception:
             raise ValueError(
@@ -345,6 +354,10 @@ class VersionedFileModelBase(BaseModel):
         return previous_version_class
 
     @classmethod
+    def _from_file_content(cls: type[_Subclass], parsed_content: Any) -> _Subclass:
+        return cls(**parsed_content)
+
+    @classmethod
     async def load(cls: type[_Subclass], source: str) -> _Subclass:
         """Given a source path, try to load and parse the data at the given location and return the constructed object.
 
@@ -358,7 +371,7 @@ class VersionedFileModelBase(BaseModel):
             try:
                 content = await wrapp_read_text_file(source)
                 parsed_content = json.loads(content)
-                return cls(**parsed_content)
+                return cls._from_file_content(parsed_content)
             except FailedCommand:
                 raise
             except StorageOperationError:
@@ -366,6 +379,10 @@ class VersionedFileModelBase(BaseModel):
             except json.JSONDecodeError as e:
                 raise FileParseException(f"File specified {source} cannot be parsed as a JSON file: {e}") from e
             except ValidationError as e:
+                errors = e.errors(include_input=False, include_context=False, include_url=False)
+                if all(error["type"] == "unsupported_format_version" for error in errors):
+                    message = "; ".join(error["msg"] for error in errors)
+                    raise FileParseException(f"Failed to load data from {source}: {message}") from e
                 raise FileParseException(f"Failed to load data from {source}, validation error: {e.json()}") from e
             except Exception as e:
                 raise RuntimeError(f"Unexpected error reading file: {e}") from e

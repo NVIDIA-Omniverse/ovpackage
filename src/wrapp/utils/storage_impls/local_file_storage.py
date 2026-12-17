@@ -17,9 +17,8 @@ import asyncio
 import errno
 import logging
 import os
-import platform
 import shutil
-import sys
+import stat
 from collections.abc import AsyncGenerator
 from datetime import datetime
 from typing import (
@@ -32,6 +31,7 @@ from urllib.parse import quote
 from wrapp.datastructures.command_context import ThrottlingParameters
 from wrapp.utils.coro import assert_is_wrapp_thread
 from wrapp.utils.scheduler_task_node import SchedulerTaskGroupNode
+from wrapp.utils.storage_impls.local_case_sensitivity import directory_is_case_sensitive
 from wrapp.utils.storage_interface import (
     ConnectionStatus,
     DirectorySemantics,
@@ -53,6 +53,7 @@ from wrapp.utils.utils import (
     file_url_to_path,
     is_file_url,
     is_windows_path,
+    native_io_path,
 )
 
 logger = logging.getLogger("omni.wrapp")
@@ -83,6 +84,7 @@ class LocalFileListEntry(ListEntry):
         is_folder: bool,
         size: Optional[int] = None,
         modified_time: Optional[datetime] = None,
+        is_regular_file: Optional[bool] = None,
     ) -> None:
         """
         Initialize a LocalFileListEntry.
@@ -93,10 +95,12 @@ class LocalFileListEntry(ListEntry):
             is_folder: True if this is a directory
             size: File size in bytes (None for folders)
             modified_time: Last modification time
+            is_regular_file: File type captured by the backend's existing stat operation
         """
         self._path = path
         self._relative_path = relative_path.replace(os.sep, "/") if os.sep != "/" else relative_path
         self._is_folder = is_folder
+        self._is_regular_file = not is_folder if is_regular_file is None else is_regular_file
         self._size = size
         self._modified_time = modified_time
         self._nucleus_hash: Optional[str] = None
@@ -107,7 +111,7 @@ class LocalFileListEntry(ListEntry):
 
     @property
     def is_regular_file(self) -> bool:
-        return not self._is_folder
+        return self._is_regular_file
 
     @property
     def has_checkpoint(self) -> bool:
@@ -188,36 +192,8 @@ class LocalFileStorage(StorageInterface):
 
     @staticmethod
     def _to_extended_path(path: str) -> str:
-        """
-        Convert a path to Windows extended-length path format if needed.
-
-        On Windows, paths longer than 260 characters can cause errors.
-        This function prepends the '\\\\?\\' prefix for absolute paths on Windows
-        to enable extended-length paths (up to ~32,767 characters).
-
-        Args:
-            path: The path to convert
-
-        Returns:
-            Extended-length path on Windows if applicable, original path otherwise
-        """
-        if platform.system() != "Windows":
-            return path
-
-        # Already an extended path
-        if path.startswith("\\\\?\\"):
-            return path
-
-        # Convert to absolute path first
-        abs_path = os.path.abspath(path)
-
-        # UNC paths need special handling
-        if abs_path.startswith("\\\\"):
-            # UNC path: \\server\share -> \\?\UNC\server\share
-            return "\\\\?\\UNC\\" + abs_path[2:]
-        else:
-            # Regular path: C:\path -> \\?\C:\path
-            return "\\\\?\\" + abs_path
+        """Preserve the local adapter interface for shared native Windows path handling."""
+        return native_io_path(path)
 
     @staticmethod
     def _strip_extended_prefix(path: str) -> str:
@@ -311,26 +287,8 @@ class LocalFileStorage(StorageInterface):
         """Local files don't support creating from hash."""
         return False
 
-    def is_case_sensitive(self, url: str) -> bool:
-        path = self._url_to_path(url)
-        probe = path if os.path.isdir(path) else os.path.dirname(path)
-        while probe and not os.path.isdir(probe):
-            parent = os.path.dirname(probe)
-            if parent == probe:
-                return sys.platform == "linux"
-            probe = parent
-        if not probe:
-            return sys.platform == "linux"
-        swapped = probe.swapcase()
-        if swapped == probe:
-            return sys.platform == "linux"
-        try:
-            s_orig = os.stat(probe)
-            s_swap = os.stat(swapped)
-            # Same inode+device means the FS resolved both to the same entry → case-insensitive
-            return not (s_orig.st_ino == s_swap.st_ino and s_orig.st_dev == s_swap.st_dev)
-        except OSError:
-            return True
+    def is_case_sensitive(self, url: str) -> Optional[bool]:
+        return directory_is_case_sensitive(self._url_to_path(url))
 
     def can_be_cached(self, url: str) -> bool:
         """Local files are already on disk - they're always 'cached'."""
@@ -398,7 +356,7 @@ class LocalFileStorage(StorageInterface):
             # Get file stats
             stat_result = await aiofiles.os.stat(path)
 
-            is_folder = await aiofiles.ospath.isdir(path)
+            is_folder = stat.S_ISDIR(stat_result.st_mode)
             size = None if is_folder else stat_result.st_size
             modified_time = datetime.fromtimestamp(stat_result.st_mtime)
 
@@ -411,6 +369,7 @@ class LocalFileStorage(StorageInterface):
                 is_folder=is_folder,
                 size=size,
                 modified_time=modified_time,
+                is_regular_file=stat.S_ISREG(stat_result.st_mode),
             )
 
             return Result.OK, entry
@@ -472,7 +431,11 @@ class LocalFileStorage(StorageInterface):
                     for entry in it:
                         try:
                             stat_result = entry.stat(follow_symlinks=False)
-                            is_dir = entry.is_dir(follow_symlinks=False)
+                            is_dir = stat.S_ISDIR(stat_result.st_mode)
+                            regular = stat.S_ISREG(stat_result.st_mode)
+                            if stat.S_ISLNK(stat_result.st_mode):
+                                # Preserve file-link classification, resolving only links inside this executor.
+                                regular = os.path.isfile(entry.path)
 
                             list_entry = LocalFileListEntry(
                                 path=LocalFileStorage._strip_extended_prefix(entry.path),
@@ -480,6 +443,7 @@ class LocalFileStorage(StorageInterface):
                                 is_folder=is_dir,
                                 size=None if is_dir else stat_result.st_size,
                                 modified_time=datetime.fromtimestamp(stat_result.st_mtime),
+                                is_regular_file=regular,
                             )
                             entries.append(list_entry)
                         except (OSError, PermissionError) as e:
@@ -525,6 +489,9 @@ class LocalFileStorage(StorageInterface):
                         file_path = os.path.join(root, filename)
                         try:
                             stat_result = os.stat(file_path, follow_symlinks=False)
+                            regular = stat.S_ISREG(stat_result.st_mode)
+                            if stat.S_ISLNK(stat_result.st_mode):
+                                regular = os.path.isfile(file_path)
                             relative = os.path.relpath(file_path, path)
 
                             list_entry = LocalFileListEntry(
@@ -533,6 +500,7 @@ class LocalFileStorage(StorageInterface):
                                 is_folder=False,
                                 size=stat_result.st_size,
                                 modified_time=datetime.fromtimestamp(stat_result.st_mtime),
+                                is_regular_file=regular,
                             )
                             entries.append(list_entry)
                         except (OSError, PermissionError) as e:
@@ -552,6 +520,7 @@ class LocalFileStorage(StorageInterface):
                                 is_folder=True,
                                 size=None,
                                 modified_time=datetime.fromtimestamp(stat_result.st_mtime),
+                                is_regular_file=False,
                             )
                             entries.append(list_entry)
                         except (OSError, PermissionError) as e:

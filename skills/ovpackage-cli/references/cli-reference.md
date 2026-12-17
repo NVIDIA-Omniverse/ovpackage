@@ -1,6 +1,6 @@
 # ovpackage CLI Reference
 
-Complete command reference for ovpackage 2.2.0. Generated from `ovpackage <command> --help`.
+Command and option reference for ovpackage. Run `ovpackage version` and `ovpackage <command> --help` for the installed version and supported options; this reference is maintained alongside the source.
 
 ## Common Command Options
 
@@ -14,9 +14,9 @@ These options are common, not guaranteed global. Supported options vary by comma
 | `--file-transfer-jobs` | | Parallel file transfers | `50` |
 | `--progress-report` | | `off\|normal\|verbose` | `normal` (env `OVPACKAGE_PROGRESS_REPORT`) |
 | `--verbose` | `-v` | Verbose output | off |
-| `--log-file` | `-l` | Log file path | `ovpackage.log` (env `OVPACKAGE_LOG_FILE`) |
+| `--log-file` | `-l` | Log file path | `wrapp.log` (env `OVPACKAGE_LOG_FILE`) |
 | `--debug` | `-d` | Debug logging for client library | off |
-| `--json-logging` | | JSON structured logging | off |
+| `--json-logging` | | JSON log records for commands whose help lists this option; does not convert command output to JSON | off |
 | `--stats` | | Collect and print operation statistics | off |
 | `--time` | | Measure and print elapsed time | off |
 | `--help` | `-h` | Show help and exit | |
@@ -257,7 +257,7 @@ No command-specific options beyond globals.
 Create a patch file to merge changes between two catalogs relative to a common ancestor.
 
 ```
-ovpackage create-patch CATALOG_A CATALOG_B BASE_CATALOG
+ovpackage create-patch CATALOG_A CATALOG_B BASE_CATALOG --patch PATCH
 ```
 
 | Argument | Required | Description |
@@ -268,7 +268,7 @@ ovpackage create-patch CATALOG_A CATALOG_B BASE_CATALOG
 
 | Option | Short | Description |
 |--------|-------|-------------|
-| `--patch, --output` | `-o` | Output patch file |
+| `--patch, --output` | `-o` | Output patch file (`--patch`, `--output`, and `-o` are supported aliases) |
 | `--overwrite` | `-w` | Allow overwriting existing patch |
 | `--ignore` | | Write patch despite conflicts, leaving conflicted files untouched |
 | `--force` | `-f` | Override conflicts to make A identical to B |
@@ -519,8 +519,10 @@ ovpackage ls URL
 |--------|-------|-------------|
 | `--recursive` | `-R` | List recursively |
 | `--pattern` | `-p` | File matching pattern (repeatable, supports wildcards) |
-| `--output-format` | | `tsv\|normal\|short` (default: `normal`) |
-| `--with-hash` | | Issue an extra stat per file to populate the Hash column (required for Storage API; no-op for backends that already provide hashes) |
+| `--output-format` | | `tsv\|long-tsv\|normal\|short` (default: `normal`) |
+| `--with-hash` | | Calculate local ovpackage hashes (`sha-256-flat`); fetch missing remote hashes with stat. Fails if unavailable; folders have no hash. |
+
+`tsv` contains only base URL and relative path; use `long-tsv` to include hashes.
 
 ### get
 

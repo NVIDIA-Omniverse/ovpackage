@@ -101,6 +101,12 @@ class NucleusAuthInfo:
         )
 
 
+def _mask_credential(value: Optional[str]) -> str:
+    if value is None or len(value) <= 3:
+        return "[REDACTED]"
+    return f"***{value[-3:]}"
+
+
 @dataclass
 class Boto3AuthInfo:
     aws_access_key_id: str
@@ -110,10 +116,13 @@ class Boto3AuthInfo:
     def __str__(self):
         return (
             f"Boto3AuthInfo("
-            f"aws_access_key_id=***{self.aws_access_key_id[-3:]}, "
-            f"aws_secret_access_key=***{self.aws_secret_access_key[-3:]}, "
-            f"aws_session_token=***{(self.aws_session_token or '')[-3:]})"
+            f"aws_access_key_id={_mask_credential(self.aws_access_key_id)}, "
+            f"aws_secret_access_key={_mask_credential(self.aws_secret_access_key)}, "
+            f"aws_session_token={_mask_credential(self.aws_session_token)})"
         )
+
+    def __repr__(self):
+        return str(self)
 
 
 @dataclass
@@ -133,11 +142,14 @@ class AzureBlobAuthInfo:
     def __str__(self):
         return (
             f"AzureBlobAuthInfo("
-            f"connection_string={self.connection_string}, "
-            f"account_name=***{self.account_name[-3:]}, "
-            f"account_key=***{self.account_key[-3:]}, "
-            f"sas_token=***{self.sas_token[-3:]})"
+            f"connection_string={_mask_credential(self.connection_string)}, "
+            f"account_name={_mask_credential(self.account_name)}, "
+            f"account_key={_mask_credential(self.account_key)}, "
+            f"sas_token={_mask_credential(self.sas_token)})"
         )
+
+    def __repr__(self):
+        return str(self)
 
 
 @dataclass
@@ -155,6 +167,9 @@ class GCSAuthInfo:
             f"credentials_file=***{(self.credentials_file or '')[-3:]}, "
             f"credentials_json=***{(self.credentials_json or '')[-3:]})"
         )
+
+    def __repr__(self):
+        return str(self)
 
 
 @dataclass
@@ -723,6 +738,18 @@ class StorageInterface(ABC):
         """Whether this backend owns the serialized resource identity."""
         return False
 
+    async def resource_version_for_reference(
+        self, resource_identity: SerializedResourceIdentity, *, expected_hash: Optional[str] = None
+    ) -> str:
+        """Validate and extract an explicit storage version for new reference packages.
+
+        Backends own their identity grammar. An exact-read validator need not
+        select a durable version. Existing package/address reads are unaffected.
+        Backends with snapshot caches must also prove current file access here
+        so cached bytes cannot conceal an inaccessible reference at publication.
+        """
+        raise ValueError("This backend cannot guarantee an explicit file version")
+
     def resource_identity_for_manifest(
         self,
         resource_identity: SerializedResourceIdentity,
@@ -754,7 +781,8 @@ class StorageInterface(ABC):
     async def delete_tree(self, url: str, task_node: SchedulerTaskGroupNode) -> Result:
         ...
 
-    def is_case_sensitive(self, url: str) -> bool:
+    def is_case_sensitive(self, url: str) -> Optional[bool]:
+        """Return True/False for known lookup rules, or None if unavailable."""
         return True
 
     @abstractmethod

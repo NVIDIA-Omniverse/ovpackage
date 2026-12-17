@@ -1,0 +1,20 @@
+{
+    "format_version": {
+        "version_string": "1.0"
+    },
+    "clean": false,
+    "items": [
+        {
+            "kind": "modified",
+            "path": "chair/chair.usd",
+            "package_id": "com.example.chair",
+            "message": "'chair/chair.usd' differs from the BOM of 'com.example.chair'"
+        },
+        {
+            "kind": "added",
+            "path": "notes.txt",
+            "package_id": null,
+            "message": "'notes.txt' is new own content"
+        }
+    ]
+}

@@ -1,0 +1,71 @@
+{
+    "$defs": {
+        "StdInstalledEntry": {
+            "additionalProperties": true,
+            "properties": {
+                "effective_path": {
+                    "type": "string"
+                },
+                "package_hash": {
+                    "type": "string"
+                },
+                "package_id": {
+                    "type": "string"
+                },
+                "parents": {
+                    "items": {
+                        "type": "string"
+                    },
+                    "type": "array"
+                },
+                "revision": {
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                }
+            },
+            "required": [
+                "effective_path",
+                "package_id",
+                "package_hash",
+                "revision",
+                "parents"
+            ],
+            "type": "object"
+        }
+    },
+    "additionalProperties": true,
+    "properties": {
+        "format_version": {
+            "default": {
+                "version_string": "1.0"
+            },
+            "properties": {
+                "version_string": {
+                    "pattern": "^[0-9]+(\\.[0-9]+)?$(?![\\s\\S])",
+                    "type": "string"
+                }
+            },
+            "required": [
+                "version_string"
+            ],
+            "type": "object"
+        },
+        "packages": {
+            "items": {
+                "$ref": "#/$defs/StdInstalledEntry"
+            },
+            "type": "array"
+        }
+    },
+    "required": [
+        "format_version",
+        "packages"
+    ],
+    "type": "object"
+}

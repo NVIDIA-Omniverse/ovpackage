@@ -66,6 +66,7 @@ from wrapp.utils.utils import (
     normalize_path,
     normalize_url,
     paths_are_equal,
+    validate_non_empty_string,
 )
 
 from ..utils.logging import log_args
@@ -108,7 +109,7 @@ class PackageInfo(WRAPPFileModel):
     To load and save wrapp files, use the load() and save() member functions of the PackageInfo class.
     """
 
-    format_version: WRAPPModelVersion = WRAPPModelVersion(version_string="6.0")
+    format_version: WRAPPModelVersion = WRAPPModelVersion(version_string="6.1")
     name: str = ""  #: Name of the package
     version: str = ""  #: "Version referenced
     catalog: Optional[Catalog] = None  #: Detailed content information
@@ -314,15 +315,17 @@ def apply_source_policy(
     :param strip_source: When True, clear ``source`` (and ``repository`` unless ``include_repository``
         is False). Clearing ``repository`` is safe because it is re-derived from the file's own path
         on load (see ``repository_from_wrapp_file_path``).
-    :param canonical_source: When set, record this normalized URL as ``source`` (and ``repository``
+    :param canonical_source: When set, record this normalized nonempty path or URL as ``source`` (and ``repository``
         unless ``include_repository`` is False) instead of the internal address.
     :param include_repository: Set to False to leave ``repository`` untouched (used by publish-redirect,
         where ``repository`` points at the redirect repo and is load-bearing).
-    :raises FailedCommand: When both ``strip_source`` and ``canonical_source`` are provided.
+    :raises FailedCommand: When both ``strip_source`` and ``canonical_source`` are provided, or the canonical source is blank.
     """
-    if strip_source and canonical_source:
+    if canonical_source is not None:
+        validate_non_empty_string("canonical_source", canonical_source)
+    if strip_source and canonical_source is not None:
         raise FailedCommand("Use either --strip-source or --canonical-source, not both.")
-    if canonical_source:
+    if canonical_source is not None:
         value = normalize_url(canonical_source)
         package.source = value
         if include_repository:

@@ -14,6 +14,7 @@
 # limitations under the License.
 
 import logging
+from contextlib import contextmanager
 from typing import (
     Dict,
     List,
@@ -30,9 +31,11 @@ from wrapp.app import (
     print_stats,
 )
 from wrapp.commands.case_insensitive_paths import (
+    raise_if_case_insensitive_path_conflicts,
     warn_if_case_insensitive_path_conflicts,
 )
 from wrapp.commands.catalog import (
+    CatalogBuilder,
     ContentHashAlgorithm,
     catalog_with_content_hashes,
 )
@@ -40,9 +43,15 @@ from wrapp.commands.freeze import (
     freeze_catalog,
     freeze_file_tree_as_subtask,
 )
-from wrapp.commands.publish_redirect import create_redirect_package_for_single
+from wrapp.commands.publish_redirect import (
+    create_metadata_redirect,
+    create_redirect_package_for_single,
+)
 from wrapp.datastructures.authentication import capture_auth
-from wrapp.datastructures.catalog import Catalog
+from wrapp.datastructures.catalog import (
+    Catalog,
+    CatalogItem,
+)
 from wrapp.datastructures.command_context import (
     CommandParameters,
     SchedulerContext,
@@ -57,6 +66,7 @@ from wrapp.datastructures.dependency_graph import (
 from wrapp.datastructures.ignore import (
     IgnoreEvaluator,
     create_ignore_eval_from_params,
+    item_is_ignored,
 )
 from wrapp.datastructures.loaded_package import LoadedPackage
 from wrapp.datastructures.package import (
@@ -71,7 +81,11 @@ from wrapp.datastructures.package import (
     wrapp_file_path,
     write_package_info,
 )
-from wrapp.datastructures.package_standard import read_package_standard_definition
+from wrapp.datastructures.package_standard import (
+    is_package_standard_sidecar_path,
+    read_package_standard_definition,
+    write_package_standard_sidecars,
+)
 from wrapp.datastructures.workspace_analysis import (
     check_dirty_state,
     collect_workspace_info,
@@ -109,10 +123,19 @@ from wrapp.utils.coro import (
     force_wrapp_thread,
 )
 from wrapp.utils.ensure_scheduler import ensure_scheduler
+from wrapp.utils.nucleus_hash import calc_nucleus_hash_from_stream
 from wrapp.utils.storage import (
+    wrapp_capture_file_observation,
+    wrapp_materialize,
     wrapp_require_writable,
+    wrapp_resource_version_for_reference,
     wrapp_url_exists,
 )
+from wrapp.utils.storage_interface import (
+    ResourceAddress,
+    SerializedResourceIdentity,
+)
+from wrapp.utils.task_throttler import CPUThrottler
 from wrapp.utils.utils import (
     FailedCommand,
     StorageOperationError,
@@ -127,6 +150,41 @@ from wrapp.utils.wrapp_init_for_cmd import wrapp_init_for_cmd
 from ..utils.logging import log_args
 
 logger = logging.getLogger("omni.wrapp")
+
+_REFERENCE_CLI_GUIDANCE = "Explicit file version unable to be found, please use create without --reference to create a standard package."
+
+
+class ReferenceVersionUnavailable(FailedCommand):
+    def __init__(self, source: str, cause: Exception):
+        self.detail = f"Explicit file version unable to be found for {source}: {cause}"
+        super().__init__(f"{self.detail}. Omit reference=True or use reference=False to create a standard package.")
+
+
+@contextmanager
+def _reference_validation(source: str):
+    try:
+        yield
+    except ReferenceVersionUnavailable:
+        raise
+    except Exception as cause:
+        raise ReferenceVersionUnavailable(source, cause) from cause
+
+
+async def _check_source_tree_case_conflicts(
+    source: str,
+    destination: str,
+    ignore_rules: Optional[IgnoreEvaluator],
+    skip_files: Optional[set[str]],
+    context: CommandParameters,
+    scheduler: SchedulerContext,
+) -> None:
+    # Validate source paths before insensitive storage can collapse them. The
+    # builder's paths-only mode enumerates metadata without reading contents.
+    with CatalogBuilder(scheduler.parent_task_node(), command_params=context, paths_only=True) as builder:
+        items = await builder.catalog_file_tree(source, ignore_rules=ignore_rules)
+    if skip_files:
+        items = [item for item in items if item.source_path not in skip_files]
+    raise_if_case_insensitive_path_conflicts(Catalog(root=source, items=items), destination)
 
 
 @app.command(name="create")
@@ -145,6 +203,9 @@ async def create_command(
     ),
     new_version: str = NewVersionOption,
     catalog: bool = CatalogOptionFlag,
+    reference: bool = typer.Option(
+        False, "--reference", help="Publish metadata referencing existing file identities without copying payload"
+    ),
     tags: bool = TagsFlag.default_help(),
     ignore_file: str = IgnoreFileOption,
     create_package_standard_license: Optional[str] = CreatePackageStandardOption,
@@ -223,6 +284,7 @@ async def create_command(
                 repo,
                 check_subpackage=check_subpackage,
                 skip_dirty_check=allow_dirty_subpackages,
+                reference=reference,
                 publish_redirect=publish_redirect,
                 external_url=external_url,
                 create_package_standard_license=create_package_standard_license,
@@ -231,6 +293,10 @@ async def create_command(
                 context=context,
                 scheduler=scheduler,
             )
+    except ReferenceVersionUnavailable as e:
+        logger.error(e.detail)
+        typer.echo(_REFERENCE_CLI_GUIDANCE, err=True)
+        raise typer.Exit(1)
     except FailedCommand as e:
         # Instead of the usage, we could also print the full help: But that would be strange in the shell mode
         # app(["create", "--help"])
@@ -283,6 +349,7 @@ async def create(
     publish_redirect: Optional[str] = None,
     external_url: Optional[str] = None,
     *,
+    reference: bool = False,
     ignore_file: Optional[str] = None,
     create_package_standard_license: Optional[str] = None,
     strip_source: bool = False,
@@ -295,7 +362,8 @@ async def create(
 
     The create command catalogs a subtree and creates a frozen version. The destination directory for the freeze operation
     always is a package cache directory, which by default is in /.packages on the same network location as the source data.
-    Change the location of this by specifying the repo option.
+    Change the location of this by specifying the repo option. With reference=True, publish redirect metadata
+    for captured source identities instead of freezing payload into that repository.
 
     WRAPP does not capture folders in a package, only files. On creation, wrapp will scan the source tree for other wrapp files,
     and record all files found as subpackages, and store a dependency instead of the subpackage content itself. Those
@@ -305,7 +373,8 @@ async def create(
 
     :param package_name: Name of the package to create
     :param version:  Version of the package to create, can be any string identifier
-    :param source: Root directory of source that will be copied
+    :param source: Root directory of source content (or a catalog file when catalog=True)
+    :param reference: Publish an identity-preserving redirect package without copying source payload.
     :param catalog: Flag to indicate source points to a catalog file instead of a root directory
     :param tags: Set this to additionally query the tagging service and make tags part of the catalog
     :param ignores: Specify the name of an ignore file containing rules for ignoring items, or an IgnoreEvaluator object
@@ -315,8 +384,8 @@ async def create(
     :param publish_redirect: Specify a redirect repository URL to also create a redirect package in that repository
     :param external_url: External base URL for redirect package storage_map (used with publish_redirect).
                         If specified, storage_map URLs will use this base instead of the source repo URL.
-    :param strip_source: When True, clear the source and repository provenance fields in the written .wrapp file so internal addresses are not published. Mutually exclusive with canonical_source.
-    :param canonical_source: When set, record this canonical base URL as the source/repository provenance instead of the internal address. Mutually exclusive with strip_source.
+    :param strip_source: Clear source provenance (and repository for copied packages). Reference publication preserves the metadata repository. Mutually exclusive with canonical_source.
+    :param canonical_source: Record this nonempty canonical source provenance instead of the internal address. Reference publication preserves the metadata repository. Mutually exclusive with strip_source.
     :param ignore_file: Deprecated, use ignores instead. Specify the name of an ignore file containing rules for ignoring items
     :param context: Global configuration parameters
     :param scheduler: Optionally pre-constructed SchedulerContext. When calling many functions in a row make sure to pre-construct the scheduler.
@@ -327,7 +396,9 @@ async def create(
     validate_non_empty_string("package_name", package_name)
     validate_non_empty_string("version", version)
     validate_non_empty_string("source", source)
-    if strip_source and canonical_source:
+    if canonical_source is not None:
+        validate_non_empty_string("canonical_source", canonical_source)
+    if strip_source and canonical_source is not None:
         raise FailedCommand("Use either --strip-source or --canonical-source, not both.")
 
     if scheduler is None:
@@ -347,8 +418,13 @@ async def create(
         raise FailedCommand(f"Package already exists at: '{target_base_url}'")
 
     # Check that the source exists
-    if not await wrapp_url_exists(source):
-        raise FailedCommand(f"Cannot find source '{source}'")
+    try:
+        if not await wrapp_url_exists(source):
+            raise FailedCommand(f"Cannot find source '{source}'")
+    except Exception as cause:
+        if reference:
+            raise ReferenceVersionUnavailable(source, cause) from cause
+        raise
 
     # Resolve ignores (handles deprecated ignore_file parameter)
     ignore_rules = await create_ignore_eval_from_params(ignores, source, ignore_file=ignore_file)
@@ -367,19 +443,30 @@ async def create(
 
     # Now freeze the package
     extended_setup = None
+    catalog_package_setup = None
+    skip_files: Optional[set[str]] = None
     if catalog:
         catalog_content = await Catalog.load(source)
-        await freeze_catalog(
-            source_catalog=source,
-            catalog_root=catalog_content.root,
-            catalog_items=catalog_content.items,
-            dest_dir=target_base_url,
-            overwrite=False,
-            copy_tags=tags,
-            ignores=ignore_rules,
-            context=context,
-            scheduler=scheduler.create_sub_context_and_node(f"Copying {len(catalog_content.items)} files in catalog"),
+        effective_catalog = Catalog(
+            root=catalog_content.root,
+            items=[item for item in catalog_content.items if not item_is_ignored(catalog_content.root, item.relative_path, ignore_rules)],
+            storage_map=catalog_content.storage_map,
         )
+        if reference and len({item.relative_path for item in effective_catalog.items}) != len(effective_catalog.items):
+            raise FailedCommand("Reference catalog contains duplicate relative paths")
+        raise_if_case_insensitive_path_conflicts(effective_catalog, target_base_url)
+        if not reference:
+            await freeze_catalog(
+                source_catalog=source,
+                catalog_root=catalog_content.root,
+                catalog_items=catalog_content.items,
+                dest_dir=target_base_url,
+                overwrite=False,
+                copy_tags=tags,
+                ignores=ignore_rules,
+                context=context,
+                scheduler=scheduler.create_sub_context_and_node(f"Copying {len(catalog_content.items)} files in catalog"),
+            )
     else:
         # Check if the package is a named package, i.e. there is a .package.wrapp file that might contain dependencies
         named_package_file = wrapp_file_path(source, package_name)
@@ -459,29 +546,32 @@ async def create(
         )
 
         # Now load all files that should not be part of our created package because they are part of a dependency discovered
-        skip_files: set[str] | None = None
+        skip_files = None
         async with scheduler_analyse_source.parent_task_node().create_task_group_node("Collect all dependencies") as task_node:
             list_of_sets = await collect_recursive_dependencies(
                 task_node,
                 LoadedPackage(named_package_file, extended_setup),
                 from_repo=False,
                 dependency_upgrade_allowed=True,
-                check_deps_exist_in_repo=repo_object if check_subpackage else None,
+                check_deps_exist_in_repo=repo_object if check_subpackage and not reference else None,
             )
         if len(list_of_sets) > 0:
             skip_files = set.union({named_package_file}, *list_of_sets)
 
+        await _check_source_tree_case_conflicts(source, target_base_url, ignore_rules, skip_files, context, scheduler)
+
         # Copy the non skipped files - those are part of the top level package
-        await freeze_file_tree_as_subtask(
-            scheduler.parent_task_node().create_tree_node("Copying files to repository"),
-            source,
-            target_base_url,
-            ignore_rules,
-            overwrite=False,
-            copy_tags=tags,
-            skip_files=skip_files,
-            context=context,
-        )
+        if not reference:
+            await freeze_file_tree_as_subtask(
+                scheduler.parent_task_node().create_tree_node("Copying files to repository"),
+                source,
+                target_base_url,
+                ignore_rules,
+                overwrite=False,
+                copy_tags=tags,
+                skip_files=skip_files,
+                context=context,
+            )
 
     # Pick up a package-standard definition seed left in the source directory (e.g. by `wrapp new --cps`)
     # so its license flows into the generated sidecars without re-specifying --cps. An explicit --cps wins.
@@ -492,13 +582,28 @@ async def create(
             effective_package_standard_license = source_seed.license.strip()
 
     # Catalog after freeze
-    logger.info("Finished copying, now cataloging result...")
+    logger.info("Cataloging source identities..." if reference else "Finished copying, now cataloging result...")
 
     scheduler_create_package = scheduler.create_sub_context_and_node("Creating catalog for new package")
     # When creating package-standard sidecars, compute their content hashes in the same catalog pass so the
     # payload is read once (the catalog already hashes every file for the WRAPP nucleus hash).
     package_standard_content_hashes: Dict[str, Dict[str, str]] = {}
-    if await wrapp_url_exists(target_base_url):
+    if reference:
+        content_hashes = [ContentHashAlgorithm.PACKAGE_STANDARD] if effective_package_standard_license is not None else None
+        with _reference_validation(source):
+            destination_catalog, catalog_package_setup, package_standard_content_hashes = await _prepare_reference_catalog(
+                source,
+                package_file_name,
+                source_catalog=effective_catalog if catalog else None,
+                skip_files=skip_files,
+                ignore_rules=ignore_rules,
+                tags=tags,
+                content_hashes=content_hashes,
+                context=context,
+                scheduler=scheduler_create_package,
+            )
+        raise_if_case_insensitive_path_conflicts(destination_catalog, target_base_url)
+    elif await wrapp_url_exists(target_base_url):
         content_hashes = [ContentHashAlgorithm.PACKAGE_STANDARD] if effective_package_standard_license is not None else None
         destination_catalog, package_standard_content_hashes = await catalog_with_content_hashes(
             root_dir=target_base_url,
@@ -520,7 +625,22 @@ async def create(
 
     # In catalog mode, we need to update or create the wrapp file
     package_target_file = join_paths(target_base_url, package_file_name)
-    if catalog:
+    if reference:
+        package_source = (catalog_package_setup if catalog else extended_setup) or PackageInfo()
+        package_source = package_source.model_copy(
+            update={"name": package_name, "version": version, "source": normalize_url(source), "catalog": destination_catalog}
+        )
+        # The same metadata relocation as publish-redirect, but dependencies stay
+        # in their original repositories: no dependency metadata was republished.
+        package_source = create_metadata_redirect(package_source, repo_object.base_url())
+        apply_source_policy(package_source, strip_source=strip_source, canonical_source=canonical_source, include_repository=False)
+        if effective_package_standard_license is not None and not context.dry_run:
+            await write_package_standard_sidecars(
+                package_target_file, package_source, context, effective_package_standard_license, package_standard_content_hashes
+            )
+        # New reference packages become visible only after their sidecars succeed.
+        await write_package_info(package_target_file, package_source, context)
+    elif catalog:
         existing_package = await load_package_setup(package_target_file)
         if existing_package is not None:
             # Exists, update the package
@@ -584,7 +704,7 @@ async def create(
                     LoadedPackage(package_target_file, created_package),
                     from_repo=True,
                     dependency_upgrade_allowed=False,
-                    check_deps_exist_in_repo=repo_object if check_subpackage else None,
+                    check_deps_exist_in_repo=repo_object if check_subpackage and not reference else None,
                 )
         else:
             raise FailedCommand(f"Cannot load package file written to target repository for final subpackage check: {package_target_file}")
@@ -611,3 +731,143 @@ async def create(
             )
         else:
             raise FailedCommand(f"Cannot load package file written to target repository for redirect creation: {package_target_file}")
+
+
+async def _prepare_reference_catalog(
+    source: str,
+    package_file_name: str,
+    *,
+    source_catalog: Optional[Catalog],
+    skip_files: Optional[set[str]],
+    ignore_rules: Optional[IgnoreEvaluator],
+    tags: bool,
+    content_hashes: Optional[List[ContentHashAlgorithm]],
+    context: CommandParameters,
+    scheduler: SchedulerContext,
+) -> tuple[Catalog, Optional[PackageInfo], Dict[str, Dict[str, str]]]:
+    """Prepare captured content, saved package setup, and optional sidecar hashes."""
+    catalog_package_setup = None
+    package_standard_content_hashes: Dict[str, Dict[str, str]] = {}
+    if source_catalog is not None:
+        # A saved catalog is authoritative. Read package setup through its
+        # captured token too, before deciding ownership of dependency files.
+        for item in source_catalog.items:
+            if item.relative_path == package_file_name:
+                with _reference_validation(source_catalog.get_source_url_for_item(item)):
+                    if not item.resource_identity_v2 and not item.hash:
+                        raise FailedCommand(
+                            f"Reference catalog package setup requires a resource identity or content hash: {item.source_path}"
+                        )
+                    if item.resource_identity_v2:
+                        await wrapp_resource_version_for_reference(
+                            SerializedResourceIdentity(item.resource_identity_v2), expected_hash=item.hash
+                        )
+                    async with wrapp_materialize(
+                        ResourceAddress(source_catalog.get_source_url_for_item(item)),
+                        resource_identity=SerializedResourceIdentity(item.resource_identity_v2) if item.resource_identity_v2 else None,
+                        expected_hash=item.hash,
+                    ) as local:
+                        await _validate_reference_bytes(item, local.local_path())
+                        catalog_package_setup = await load_package_setup(local.local_path())
+                break
+        dependency_paths = set()
+        if catalog_package_setup is not None and catalog_package_setup.dependencies:
+            setup = catalog_package_setup.model_copy(update={"catalog": Catalog(root=source_catalog.root, items=[])})
+            package_setup_url = join_paths(source_catalog.root, package_file_name)
+            dependencies = await LoadedPackage(package_setup_url, setup).calculate_catalog_including_deps(
+                use_repo_path=True, add_subpackage_wrapp_files=True, task_node=scheduler.parent_task_node()
+            )
+            dependency_paths = {item.relative_path for item in dependencies.items}
+        selected = [
+            item
+            for item in source_catalog.items
+            if item.relative_path != package_file_name
+            and item.relative_path not in dependency_paths
+            and not is_package_standard_sidecar_path(item.relative_path)
+        ]
+        destination_catalog = Catalog(root=source_catalog.root, items=[], storage_map=source_catalog.storage_map)
+        for item in selected:
+            read_address = source_catalog.get_source_url_for_item(item)
+            if not item.resource_identity_v2:
+                with _reference_validation(read_address):
+                    observation = await wrapp_capture_file_observation(
+                        read_address, item.relative_path, expected_hash=item.hash, expected_size=item.size
+                    )
+                item = item.model_copy(
+                    update={
+                        "resource_identity_v2": observation.resource_identity,
+                        "hash": observation.hash,
+                        "size": observation.size,
+                        "modified_time": observation.modified_time,
+                    }
+                )
+            destination_catalog.items.append(item)
+    else:
+        # Reuse ordinary cataloging, excluding metadata and dependency-owned
+        # files before any content reads. No second identity implementation.
+        with CatalogBuilder(scheduler.parent_task_node(), command_params=context, paths_only=True) as builder:
+            selected = await builder.catalog_file_tree(source, ignore_rules=ignore_rules)
+        excluded = (skip_files or set()) | {join_paths(source, package_file_name)}
+        destination_catalog, package_standard_content_hashes = await catalog_with_content_hashes(
+            root_dir=source,
+            file_list=[
+                (source, item.source_path)
+                for item in selected
+                if item.source_path not in excluded and not is_package_standard_sidecar_path(item.relative_path)
+            ],
+            tags=tags,
+            content_hashes=content_hashes,
+            context=context,
+            scheduler=scheduler,
+        )
+    # Cataloging may have used a server-provided or cached hash. Independently
+    # prove every persisted selector is an explicit, currently readable version.
+    verified_items = []
+    for item in destination_catalog.items:
+        read_address = destination_catalog.get_source_url_for_item(item)
+        with _reference_validation(read_address):
+            identity = _require_reference_identity(item)
+            await wrapp_resource_version_for_reference(identity, expected_hash=item.hash)
+            async with wrapp_materialize(ResourceAddress(read_address), resource_identity=identity, expected_hash=item.hash) as local:
+                verified_hash, size, sidecar_hashes = await _validate_reference_bytes(
+                    item,
+                    local.local_path(),
+                    include_package_standard_hashes=ContentHashAlgorithm.PACKAGE_STANDARD in (content_hashes or []),
+                )
+            if sidecar_hashes:
+                package_standard_content_hashes[item.relative_path] = sidecar_hashes
+            verified_items.append(item.model_copy(update={"hash": verified_hash, "size": size}))
+    destination_catalog.items = verified_items
+    return destination_catalog, catalog_package_setup, package_standard_content_hashes
+
+
+def _require_reference_identity(item: CatalogItem) -> SerializedResourceIdentity:
+    if not item.resource_identity_v2 or item.size is None or item.modified_time is None:
+        raise FailedCommand(
+            f"Reference publication requires a resource identity with captured size and modification time: {item.source_path}"
+        )
+
+    return SerializedResourceIdentity(item.resource_identity_v2)
+
+
+async def _validate_reference_bytes(
+    item: CatalogItem, path: str, *, include_package_standard_hashes: bool = False
+) -> tuple[str, int, Dict[str, str]]:
+    def calculate():
+        # Imported here, not at the top: ``wrapp.std`` imports the std commands, which import ``wrapp.commands``.
+        from wrapp.std.stream_hash import calc_package_standard_hashes_from_stream
+
+        with open(path, "rb") as stream:
+            content_hash, size = calc_nucleus_hash_from_stream(stream)
+            sidecar_hashes = {}
+            if include_package_standard_hashes:
+                stream.seek(0)
+                sidecar_hashes, _ = calc_package_standard_hashes_from_stream(stream)
+            return content_hash, size, sidecar_hashes
+
+    results: list[tuple[str, int, Dict[str, str]]] = []
+    await CPUThrottler.me().process_local_task_multi_threaded(results.append, calculate)
+    content_hash, size, sidecar_hashes = results[0]
+    if (item.hash is not None and item.hash != content_hash) or (item.size is not None and item.size != size):
+        raise FailedCommand(f"Captured content does not match catalog metadata: {item.source_path}")
+    return content_hash, size, sidecar_hashes

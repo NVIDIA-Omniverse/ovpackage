@@ -19,6 +19,8 @@ import json
 import logging
 from dataclasses import dataclass
 from typing import (
+    TYPE_CHECKING,
+    Any,
     Dict,
     Optional,
     Tuple,
@@ -46,21 +48,23 @@ from wrapp.datastructures.wrapp_file_model import (
     PkgStdFileModel,
     PkgStdModelVersion,
 )
-from wrapp.utils.nucleus_hash import (  # noqa: F401  (re-exported for callers/tests)
-    PACKAGE_STANDARD_FIRST1M_BYTES,
-    calc_package_standard_hashes_from_stream,
-)
+from wrapp.utils.path_safety import require_safe_destination_paths
 from wrapp.utils.storage import (
     Result,
     wrapp_list_directory,
     wrapp_list_directory_supported,
     wrapp_list_file_tree,
     wrapp_list_file_tree_supported,
+    wrapp_materialize,
     wrapp_read_file_content,
     wrapp_read_text_file,
     wrapp_url_exists,
     wrapp_write_file_bytes,
     wrapp_write_file_content,
+)
+from wrapp.utils.storage_interface import (
+    ResourceAddress,
+    SerializedResourceIdentity,
 )
 from wrapp.utils.task_throttler import CPUThrottler
 from wrapp.utils.utils import (
@@ -73,7 +77,26 @@ from wrapp.utils.utils import (
     join_url_path,
 )
 
+if TYPE_CHECKING:
+    from wrapp.std.stream_hash import (  # noqa: F401  (resolved by __getattr__ below at run time)
+        PACKAGE_STANDARD_FIRST1M_BYTES,
+        calc_package_standard_hashes_from_stream,
+    )
+
 logger = logging.getLogger("omni.wrapp")
+
+#: Names that moved to ``wrapp.std.stream_hash``. They stay importable from this module for existing callers and tests.
+_MOVED_TO_STD = ("PACKAGE_STANDARD_FIRST1M_BYTES", "calc_package_standard_hashes_from_stream")
+
+
+def __getattr__(name: str) -> Any:
+    # Resolved on first use, not at import time: ``wrapp.std`` imports this module.
+    if name in _MOVED_TO_STD:
+        from wrapp.std import stream_hash
+
+        return getattr(stream_hash, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 PACKAGE_STANDARD_DEFINITION_FILENAME = "com.nvidia.simready.packaging.json"
 PACKAGE_STANDARD_METADATA_FOLDER = ".metadata"
@@ -324,10 +347,33 @@ async def read_package_standard_metadata_files(package_url: str) -> Dict[str, by
     return contents
 
 
+@dataclass(frozen=True)
+class PackageStandardSidecarCopy:
+    """Source sidecars discovered before the package's payload is written."""
+
+    definition_bytes: Optional[bytes]
+    metadata_files: list[Tuple[str, str]]
+
+    def relative_paths(self) -> list[str]:
+        paths = [f"{PACKAGE_STANDARD_METADATA_FOLDER}/{path}" for path, _ in self.metadata_files]
+        if self.definition_bytes is not None:
+            paths.append(PACKAGE_STANDARD_DEFINITION_FILENAME)
+        return paths
+
+
+async def plan_package_standard_sidecar_copy(source_package_url: str) -> PackageStandardSidecarCopy:
+    return PackageStandardSidecarCopy(
+        definition_bytes=await read_package_standard_definition_bytes(source_package_url),
+        metadata_files=await list_package_standard_metadata_files(source_package_url),
+    )
+
+
 async def copy_package_standard_sidecars(
     source_package_url: str,
     target_package_url: str,
     context: CommandParameters,
+    *,
+    plan: Optional[PackageStandardSidecarCopy] = None,
 ) -> None:
     """Copy an existing package's definition and ``.metadata`` sidecars to the target, verbatim.
 
@@ -341,15 +387,18 @@ async def copy_package_standard_sidecars(
     if context.dry_run:
         return
 
-    definition_bytes = await read_package_standard_definition_bytes(source_package_url)
+    if plan is None:
+        plan = await plan_package_standard_sidecar_copy(source_package_url)
+    await require_safe_destination_paths(get_base_directory_from_url(target_package_url), plan.relative_paths())
+
     target_paths = package_standard_sidecar_paths(target_package_url)
-    if definition_bytes is not None and not await wrapp_url_exists(target_paths.definition_url):
-        result = await wrapp_write_file_bytes(context, target_paths.definition_url, definition_bytes)
+    if plan.definition_bytes is not None and not await wrapp_url_exists(target_paths.definition_url):
+        result = await wrapp_write_file_bytes(context, target_paths.definition_url, plan.definition_bytes)
         if result != Result.OK:
             raise StorageOperationError(f"Can't write package-standard sidecar to {target_paths.definition_url}: {result}")
 
     target_metadata_dir = package_standard_metadata_folder_url(target_package_url)
-    for rel_path, source_url in await list_package_standard_metadata_files(source_package_url):
+    for rel_path, source_url in plan.metadata_files:
         target_url = join_url_path(target_metadata_dir, rel_path)
         if await wrapp_url_exists(target_url):
             continue
@@ -431,11 +480,16 @@ async def write_package_standard_sidecars(
 
 
 def _package_standard_hashes_from_bytes(content: bytes) -> Dict[str, str]:
-    hashes, _size = calc_package_standard_hashes_from_stream(io.BytesIO(content))
+    # Imported here, not at the top: ``wrapp.std`` imports this module.
+    from wrapp.std import stream_hash
+
+    hashes, _size = stream_hash.calc_package_standard_hashes_from_stream(io.BytesIO(content))
     return hashes
 
 
-async def _compute_content_hashes_for_url(url: str) -> Dict[str, str]:
+async def _compute_content_hashes_for_url(
+    url: str, *, resource_identity: Optional[str] = None, expected_hash: Optional[str] = None
+) -> Dict[str, str]:
     """Compute the package-standard content hashes for a single file, off the event loop.
 
     Used as a fallback when the hashes were not produced during cataloging (e.g. the catalog
@@ -445,6 +499,21 @@ async def _compute_content_hashes_for_url(url: str) -> Dict[str, str]:
     thread pool, so the WRAPP event loop is never blocked. The file is held in memory for the
     duration of the hash; reducing that for remote backends is a deferred optimization.
     """
+    if resource_identity is not None:
+        async with wrapp_materialize(
+            ResourceAddress(url), resource_identity=SerializedResourceIdentity(resource_identity), expected_hash=expected_hash
+        ) as local:
+
+            def hash_file():
+                # Imported here, not at the top: ``wrapp.std`` imports this module.
+                from wrapp.std import stream_hash
+
+                with open(local.local_path(), "rb") as stream:
+                    return stream_hash.calc_package_standard_hashes_from_stream(stream)[0]
+
+            file_hashes: list[Dict[str, str]] = []
+            await CPUThrottler.me().process_local_task_multi_threaded(file_hashes.append, hash_file)
+            return file_hashes[0]
     status, content = await wrapp_read_file_content(url)
     if status != Result.OK:
         raise StorageOperationError(f"Failed to read {url} for package-standard hashing: {status}")
@@ -469,7 +538,11 @@ async def generate_bom_metadata(package: PackageInfo, content_hashes: Dict[str, 
             # Not precomputed during cataloging (e.g. the catalog resolved this item's hash from
             # server metadata on a remote backend, so the file was never read locally). Compute the
             # package-standard hashes now, offloaded and streamed from a local cached copy.
-            hashes = await _compute_content_hashes_for_url(catalog.get_source_url_for_item(catalog_item))
+            hashes = await _compute_content_hashes_for_url(
+                catalog.get_source_url_for_item(catalog_item),
+                resource_identity=catalog_item.resource_identity_v2,
+                expected_hash=catalog_item.hash,
+            )
         bom_item.hash = {**(bom_item.hash or {}), **hashes}
 
     return PackageStandardBom(items=[bom_item for _, bom_item in item_pairs])

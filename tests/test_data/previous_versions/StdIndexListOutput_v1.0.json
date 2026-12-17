@@ -1,0 +1,15 @@
+{
+    "format_version": {
+        "version_string": "1.0"
+    },
+    "packages": [
+        {
+            "package_id": "com.example.chair",
+            "package_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+            "package_id": "com.example.wood",
+            "package_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+    ]
+}

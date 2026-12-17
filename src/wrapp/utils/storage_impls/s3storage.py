@@ -882,6 +882,13 @@ class S3Storage(StorageInterface):
     ) -> Result:
         return await self.copy_address(resource_identity, dst_url, overwrite, message)
 
+    async def resource_version_for_reference(self, resource_identity: str, *, expected_hash: Optional[str] = None) -> str:
+        args = _s3_identity_request_args(resource_identity)
+        version = args.get("VersionId")
+        if not version or version == "null":
+            raise ValueError("S3 reference publication requires a non-null VersionId; an address or ETag alone is insufficient")
+        return version
+
     async def read_resource_identity(self, resource_identity: str, *, expected_hash: Optional[str] = None) -> Tuple[Result, bytes]:
         """Read an S3 identity through its version and ETag-qualified URL."""
         return await URLResourceIdentity(resource_identity).read_data(self)
@@ -1405,8 +1412,9 @@ class S3Storage(StorageInterface):
         # much larger) version. S3 returns the ETag quoted and S3ListEntry strips the quotes;
         # If-Match needs them back. Shared by both the small-file and the multipart branches.
         if_match_etag = f'"{entry.etag}"'
-        if size == 0:
-            # The open() call already created the empty destination file.
+        if size == 0 and not _s3_identity_request_args(src_url):
+            # Ordinary empty address downloads retain their HEAD-only fast path.
+            # An identity read must prove GET access, even when HEAD reports zero bytes.
             return Result.OK
         if size <= self._multipart_threshold:
             # Pin the small-file GET too: without If-Match a concurrent overwrite between the

@@ -24,7 +24,7 @@ Most if not all commands support the following parameters:
 * `--stats` Collect and print statistics about this operation.
 * `--jobs`, `-j` Set the number of parallel operations to be sent to the storage. Default is 200. Can also be set via `OVPACKAGE_JOBS` environment variable.
 * `--file-transfer-jobs`, `--ftj` Set the number of parallel file transfers. Default is 50.
-  * `--log-file`, `-l` Specify name for log file. Default is `ovpackage.log`. Can also be set via `OVPACKAGE_LOG_FILE` environment variable.
+  * `--log-file`, `-l` Specify name for log file. Default is `wrapp.log`. Can also be set via `OVPACKAGE_LOG_FILE` environment variable.
 * `--debug`, `-d` Set logging level of client library to debug.
 * `--json-logging` Do JSON structured logging instead of human readable text.
 

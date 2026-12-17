@@ -6,12 +6,12 @@ This page installs ovpackage, publishes and installs a package on local disk, re
 
 ## Install
 
-Use Python 3.11 or newer. Create a virtual environment and install the published package with the `local` extra:
+Use Python 3.11 or newer. Create a virtual environment and install the published package. Local filesystem support is included:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install "ovpackage[local]"
+python -m pip install ovpackage
 ```
 
 To work from this repository's source instead, clone it and install the checkout:
@@ -21,12 +21,12 @@ git clone https://github.com/NVIDIA-Omniverse/ovpackage.git
 cd ovpackage
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install '.[local]'
+python -m pip install .
 ```
 
 On Windows PowerShell, use `py -3.12 -m venv .venv` and `.venv\Scripts\Activate.ps1` for the venv steps.
 
-Add extras for the remote backends you use: `s3`, `azure`, `gcs`, `huggingface`, and `storage-api`, or `all`. For example, `python -m pip install "ovpackage[local,s3]"`, or `'.[local,s3]'` from a checkout. Then confirm the command and the enabled backends:
+Add extras for the remote backends you use: `http` (read-only), `s3`, `azure`, `gcs`, `huggingface`, and `storage-api`, or `all`. For example, `python -m pip install "ovpackage[s3]"`, or `'.[s3]'` from a checkout. Then confirm the command and the enabled backends:
 
 ```bash
 ovpackage --help
@@ -118,10 +118,17 @@ It prints the `sample_assets` package URL followed by `['1.0.0', '1.1.0']`. The 
 
 - Learn the package, repository, and dependency model in the [manual](public/manual.md), and the multi-repository and offline workflows in the [tutorial](public/tutorial.md).
 - Configure a remote repository with the [storage guide](public/storage.md).
-- Run the public tests with `python -m pip install '.[local,test]'` and `make test`. Emulator-backed backend tests run with `make start-test-services`, `make test-emulators`, and `make stop-test-services`, and need Docker Compose.
+- Run the public tests with `python -m pip install '.[test]'` and `make test`. Emulator-backed backend tests run with `make start-test-services`, `make test-emulators`, and `make stop-test-services`, and need Docker Compose.
 - Working with an AI coding agent? Start at [AGENTS.md](../AGENTS.md).
 
 Docker Compose builds MinIO from a pinned upstream source release because the
 community container images are no longer published. The first
 `make start-test-services` downloads the Go build image and source dependencies;
 subsequent starts reuse the locally built image.
+
+Exported test fixtures use synthetic bucket and container names. These names do
+not identify NVIDIA resources and do not need to exist in a public cloud. Run S3
+integration tests locally against MinIO with `make start-test-services` and
+`make test-emulators`; use the `WRAPP_S3_TEST_BUCKET` and
+`WRAPP_S3_ALTERNATE_TEST_BUCKET` environment variables to select different local
+bucket names. Storage API integration tests are disabled by these Make targets.

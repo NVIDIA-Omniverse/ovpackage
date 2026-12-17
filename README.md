@@ -1,10 +1,10 @@
 # ovpackage — versioned asset packages and dependency tracking for USD content pipelines
 
-`ovpackage` is a command-line tool and async Python API that turns a directory of assets into an immutable, named package version, publishes it to a repository, and installs exact versions into project workspaces while recording what each project depends on. It runs standalone, with no Omniverse Kit installation, against local disk, Amazon S3, Azure Blob, Google Cloud Storage, Hugging Face, and Storage API repositories.
+`ovpackage` is a command-line tool and async Python API that turns a directory of assets into an immutable, named package version, publishes it to a repository, and installs exact versions into project workspaces while recording what each project depends on. It runs standalone, with no Omniverse Kit installation, against local disk, Amazon S3, Azure Blob, Google Cloud Storage, read-only HTTP/HTTPS and Hugging Face, and Storage API repositories.
 
-> **`pip install "ovpackage[local]"`** · Publish asset versions once, install the same content wherever a project, simulation, or CI job needs it, and move to a chosen version without editing USD references. Built on content-hash catalogs, `.wrapp` dependency metadata, and storage adapters for local and cloud repositories.
+> **`pip install ovpackage`** · Publish asset versions once, install the same content wherever a project, simulation, or CI job needs it, and move to a chosen version without editing USD references. Built on content-hash catalogs, `.wrapp` dependency metadata, and storage adapters for local and cloud repositories.
 >
-> *Pre-release (version 0.3.0); not enterprise-supported. Commands, APIs, and metadata formats may change before 1.0.*
+> *Pre-release (version 0.4.0); not enterprise-supported. Commands, APIs, and metadata formats may change before 1.0.*
 
 With Python 3.11 or newer in an activated virtual environment:
 
@@ -64,11 +64,15 @@ ovpackage preserves your directory layout and file contents. It does not discove
 ## 4. System requirements
 
 - **Python:** `>=3.11`, as declared in [pyproject.toml](pyproject.toml).
-- **Storage extras:** install only the backends you use: `local`, `s3`, `azure`, `gcs`, `huggingface` (read-only), and `storage-api`, or `all`. `ovpackage version` lists the backends available in the current environment.
-- **Remote repositories:** a reachable endpoint and credentials for each repository, passed with `--auth` or `OVPACKAGE_AUTH`. `omniverse://` Nucleus URLs additionally require the Omniverse client libraries in the environment.
+- **Storage extras:** local filesystem support is included; add the remote backends you use: `http` (read-only), `s3`, `azure`, `gcs`, `huggingface` (read-only), and `storage-api`, or `all`. `ovpackage version` lists the backends available in the current environment.
+- **Remote repositories:** a reachable endpoint and credentials for each repository, passed with `--auth` or `OVPACKAGE_AUTH`. Nucleus is a legacy WRAPP backend and is unavailable through the public `ovpackage` command.
 - **Development tests:** the `test` extra and `make`; emulator-backed S3, Azure, and GCS tests also require Docker Compose.
 
 ---
+
+## Compatibility names
+
+Use `ovpackage` and `OVPACKAGE_*`. Compatibility names remain: the `wrapp` executable, `wrapp` Python imports and `WRAPP_*` environment variables. When both prefixes are set, `WRAPP_*` takes precedence. Package metadata and ignore files retain `.wrapp` and `.wrappignore`. The default log is `wrapp.log`; `--log-file` or `OVPACKAGE_LOG_FILE` overrides it. `--json-logging`, where command help lists it, formats log records rather than command result data.
 
 ## 5. Licensing
 

@@ -1,0 +1,68 @@
+{
+    "$defs": {
+        "WorkspaceStatusEntry": {
+            "additionalProperties": true,
+            "properties": {
+                "absolute_wrapp_file_path": {
+                    "type": "string"
+                },
+                "package_name": {
+                    "type": "string"
+                },
+                "status_item_type": {
+                    "type": "string"
+                },
+                "status_message": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "package_name",
+                "absolute_wrapp_file_path",
+                "status_message",
+                "status_item_type"
+            ],
+            "type": "object"
+        }
+    },
+    "additionalProperties": true,
+    "properties": {
+        "clean": {
+            "type": "boolean"
+        },
+        "dirty_packages": {
+            "items": {
+                "type": "string"
+            },
+            "type": "array"
+        },
+        "format_version": {
+            "default": {
+                "version_string": "1.0"
+            },
+            "properties": {
+                "version_string": {
+                    "pattern": "^[0-9]+(\\.[0-9]+)?$(?![\\s\\S])",
+                    "type": "string"
+                }
+            },
+            "required": [
+                "version_string"
+            ],
+            "type": "object"
+        },
+        "issues": {
+            "items": {
+                "$ref": "#/$defs/WorkspaceStatusEntry"
+            },
+            "type": "array"
+        }
+    },
+    "required": [
+        "format_version",
+        "clean",
+        "dirty_packages",
+        "issues"
+    ],
+    "type": "object"
+}

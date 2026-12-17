@@ -192,9 +192,19 @@ class SchedulerTaskGroupNode(SchedulerTreeNode):
         return super().create_task_group_node(description, task_results, expected_num_sub_jobs=expected_num_sub_jobs)
 
     def create_task(
-        self, coro: Coroutine[Any, Any, _TaskReturnType], *, name: Optional[str] = None, context: Optional[contextvars.Context] = None
+        self,
+        coro: Coroutine[Any, Any, _TaskReturnType],
+        *,
+        name: Optional[str] = None,
+        context: Optional[contextvars.Context] = None,
+        cancel_on_shutdown: bool = True,
     ) -> asyncio.Task[_TaskReturnType]:
-        return self._task_group.create_task(coro, name=name, context=context)
+        """Create a structured task. With cancel_on_shutdown=False, its cancellable owner must drain it.
+
+        The opt-in skips direct scheduler.cancel_all_tasks cancellation only; normal TaskGroup failure
+        propagation and arbitrary direct task.cancel() calls retain their asyncio behavior.
+        """
+        return self._task_group.create_task(coro, name=name, context=context, cancel_on_shutdown=cancel_on_shutdown)
 
     def _associated_task_group(self) -> Optional[SchedulerTaskGroup]:
         return self._task_group

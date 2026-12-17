@@ -734,8 +734,11 @@ async def test_install_from_cross_storage_type_OMPE62817(
 
 
 @pytest.mark.asyncio
-async def test_install_fails_on_case_insensitive_path_conflicts_OMPE52420(cli_runner, test_folder_url, storage_backend):
-    """Test that install detects case-insensitive path conflicts when the destination storage is case-insensitive"""
+@pytest.mark.parametrize("case_sensitivity", ["native", False, None], ids=["native", "insensitive", "unknown"])
+async def test_install_fails_on_case_insensitive_path_conflicts_OMPE52420(
+    cli_runner, test_folder_url, storage_backend, monkeypatch, case_sensitivity
+):
+    """Case-conflicting catalogs require a destination known to be case-sensitive."""
     _skip_case_collision_tests_on_windows_minio(storage_backend)
 
     package = "".join(random.choices(string.ascii_lowercase, k=8))
@@ -765,15 +768,29 @@ async def test_install_fails_on_case_insensitive_path_conflicts_OMPE52420(cli_ru
     # Note: "testfile.txt" and "Testfile.txt" have the same content hash, but we still fail on
     # case-insensitive storage — installing would leave the catalog out of sync with actual files.
     target_folder = join_paths(test_folder_url, "installed_package")
-    if wrapp_is_case_sensitive(target_folder):
-        await install(package_name=package, version=version, destination=target_folder, repo=repo_folder)
+    if case_sensitivity == "native":
+        sensitivity = wrapp_is_case_sensitive(target_folder)
     else:
-        with pytest.raises(FailedCommand, match="Cross platform case insensitive path conflicts found"):
+        sensitivity = case_sensitivity
+        monkeypatch.setattr("wrapp.commands.case_insensitive_paths.wrapp_is_case_sensitive", lambda _url: sensitivity)
+    if sensitivity is True:
+        await install(package_name=package, version=version, destination=target_folder, repo=repo_folder)
+        assert await wrapp_url_exists(join_paths(target_folder, original_item.relative_path))
+        assert await wrapp_url_exists(join_paths(target_folder, conflicting_item.relative_path))
+    else:
+        expected_error = (
+            "Unable to determine case sensitivity" if sensitivity is None else "Cross platform case insensitive path conflicts found"
+        )
+        with pytest.raises(FailedCommand, match=expected_error):
             await install(package_name=package, version=version, destination=target_folder, repo=repo_folder)
+        assert not await wrapp_url_exists(target_folder)
 
 
 @pytest.mark.asyncio
-async def test_install_fails_on_case_insensitive_dependency_path_conflicts_OMPE52420(cli_runner, test_folder_url, storage_backend):
+@pytest.mark.parametrize("case_sensitivity", ["native", False, None], ids=["native", "insensitive", "unknown"])
+async def test_install_fails_on_case_insensitive_dependency_path_conflicts_OMPE52420(
+    cli_runner, test_folder_url, storage_backend, monkeypatch, case_sensitivity
+):
     _skip_case_collision_tests_on_windows_minio(storage_backend)
 
     dependency_package = "dep" + "".join(random.choices(string.ascii_lowercase, k=8))
@@ -807,12 +824,20 @@ async def test_install_fails_on_case_insensitive_dependency_path_conflicts_OMPE5
 
     target_folder = join_paths(test_folder_url, "installed_package")
     dependency_target = join_paths(target_folder, "dependency")
-    if wrapp_is_case_sensitive(target_folder):
+    if case_sensitivity == "native":
+        sensitivity = wrapp_is_case_sensitive(target_folder)
+    else:
+        sensitivity = case_sensitivity
+        monkeypatch.setattr("wrapp.commands.case_insensitive_paths.wrapp_is_case_sensitive", lambda _url: sensitivity)
+    if sensitivity is True:
         await install(package_name=package, version=version, destination=target_folder, repo=repo_folder)
         assert await wrapp_url_exists(join_paths(dependency_target, original_item.relative_path))
         assert await wrapp_url_exists(join_paths(dependency_target, conflicting_relative_path))
     else:
-        with pytest.raises(FailedCommand, match="Cross platform case insensitive path conflicts found"):
+        expected_error = (
+            "Unable to determine case sensitivity" if sensitivity is None else "Cross platform case insensitive path conflicts found"
+        )
+        with pytest.raises(FailedCommand, match=expected_error):
             await install(package_name=package, version=version, destination=target_folder, repo=repo_folder)
         assert not await wrapp_url_exists(target_folder)
 
@@ -881,3 +906,67 @@ async def test_install_with_relative_repo_path_after_mirror(wrapp_init, cli_runn
     finally:
         # Always restore the original working directory
         os.chdir(original_cwd)
+
+
+@pytest.mark.parametrize("path_kind", ["parent", "absolute", "symlink", "symlink_in_backslash_destination"])
+def test_install_rejects_escaping_catalog_paths_OMPE124137(cli_runner, tmp_path, path_kind):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "marker.txt").write_text("marker", encoding="utf-8")
+    (source / "normal.txt").write_text("normal", encoding="utf-8")
+    repo = tmp_path / "repo"
+    run_wrapp(cli_runner, ["create", "test_pkg", "1", str(source), "--repo", str(repo)])
+    package_file = repo / ".packages" / "test_pkg" / "1" / ".test_pkg.wrapp"
+
+    if path_kind == "symlink_in_backslash_destination":
+        if os.name == "nt":
+            pytest.skip("Windows does not allow a literal backslash in a directory name")
+        destination = tmp_path / r"install\name"
+        destination_url = destination.as_uri().replace("%5C", "\\")
+    else:
+        destination = tmp_path / "destination"
+        destination_url = str(destination)
+    destination.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if path_kind == "parent":
+        unsafe_path = "../outside/marker.txt"
+    elif path_kind == "absolute":
+        unsafe_path = (outside / "marker.txt").as_posix()
+    else:
+        unsafe_path = "nested/marker.txt"
+        try:
+            (destination / "nested").symlink_to(outside, target_is_directory=True)
+        except OSError as error:
+            pytest.skip(f"Cannot create a directory symlink: {error}")
+
+    package_data = PackageInfo.model_validate_json(package_file.read_text(encoding="utf-8"))
+    for item in package_data.catalog.items:
+        if item.relative_path == "marker.txt":
+            item.relative_path = unsafe_path
+    package_file.write_text(package_data.model_dump_json(), encoding="utf-8")
+
+    run_wrapp(cli_runner, ["install", "test_pkg", "1", destination_url, "--repo", str(repo)], expected_exit_code=1)
+    assert not list(outside.iterdir())
+    assert not (destination / "normal.txt").exists()
+
+
+def test_install_checks_sidecar_links_before_writing_payload_OMPE124137(cli_runner, tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "asset.txt").write_bytes(b"asset")
+    repo = tmp_path / "repo"
+    run_wrapp(cli_runner, ["create", "test_pkg", "1", str(source), "--repo", str(repo), "--create-package-standard", "MIT"])
+
+    destination = tmp_path / "destination"
+    destination.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    try:
+        (destination / ".metadata").symlink_to(outside, target_is_directory=True)
+    except OSError as error:
+        pytest.skip(f"Cannot create a directory symlink: {error}")
+
+    run_wrapp(cli_runner, ["install", "test_pkg", "1", str(destination), "--repo", str(repo)], expected_exit_code=1)
+    assert sorted(path.name for path in destination.iterdir()) == [".metadata"]
+    assert not list(outside.iterdir())

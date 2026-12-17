@@ -35,13 +35,15 @@ PyPI at install time and are not vendored.
 | Package | Version | License | Scope |
 |---|---|---|---|
 | `aioboto3` | (unpinned) | Apache-2.0 | optional:all, optional:s3 |
-| `aiofiles` | >=23.2.1 | Apache-2.0 | optional:all, optional:local |
-| `aiohttp` | >=3.11.18 | Apache-2.0 AND MIT | optional:all, optional:azure, optional:storage-api |
+| `aiofiles` | >=23.2.1 | Apache-2.0 | runtime, optional:all |
+| `aiohttp` | >=3.11.18 | Apache-2.0 AND MIT | optional:all, optional:http, optional:azure, optional:storage-api |
 | `azure-storage-blob` | >=12.25.1 | MIT | optional:all, optional:azure |
 | `deepdiff` | >=8.0.0 | MIT | optional:test |
+| `filelock` | >=4.2.1 | MIT | optional:all, optional:huggingface |
 | `gitignore-parser` | >=0.1.11 | MIT | runtime |
 | `google-cloud-storage` | >=3.9.0 | Apache-2.0 | optional:all, optional:gcs |
 | `grpcio` | >=1.73.1 | Apache-2.0 | optional:all, optional:storage-api |
+| `httpx` | >=0.28.1 | BSD-3-Clause | optional:all, optional:huggingface |
 | `huggingface_hub` | >=1.16.1 | Apache-2.0 | optional:all, optional:huggingface |
 | `jsonschema` | >=4.23.0 | MIT | optional:test |
 | `keyring` | >=25.0.0 | MIT | optional:all, optional:storage-api |

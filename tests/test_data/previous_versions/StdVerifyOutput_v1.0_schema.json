@@ -1,0 +1,68 @@
+{
+    "$defs": {
+        "StdStatusEntry": {
+            "additionalProperties": true,
+            "properties": {
+                "kind": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "package_id": {
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "path": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "kind",
+                "path",
+                "package_id",
+                "message"
+            ],
+            "type": "object"
+        }
+    },
+    "additionalProperties": true,
+    "properties": {
+        "format_version": {
+            "default": {
+                "version_string": "1.0"
+            },
+            "properties": {
+                "version_string": {
+                    "pattern": "^[0-9]+(\\.[0-9]+)?$(?![\\s\\S])",
+                    "type": "string"
+                }
+            },
+            "required": [
+                "version_string"
+            ],
+            "type": "object"
+        },
+        "items": {
+            "items": {
+                "$ref": "#/$defs/StdStatusEntry"
+            },
+            "type": "array"
+        },
+        "valid": {
+            "type": "boolean"
+        }
+    },
+    "required": [
+        "format_version",
+        "valid",
+        "items"
+    ],
+    "type": "object"
+}

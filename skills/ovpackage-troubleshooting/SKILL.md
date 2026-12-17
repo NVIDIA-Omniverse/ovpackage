@@ -18,7 +18,7 @@ compatibility: Run in the environment where the failure occurred; diagnostics de
 
 | Symptom | Cause | Action |
 | --- | --- | --- |
-| `ovpackage: command not found` | Environment not active or package not installed | Activate the project `.venv`; install with `python -m pip install '.[local]'` ([getting started](../../docs/getting-started.md)). |
+| `ovpackage: command not found` | Environment not active or package not installed | Activate the project `.venv`; install with `python -m pip install .` ([getting started](../../docs/getting-started.md)). |
 | `No such option: --progress-report` (exit `2`) | Not every command takes every common option | Check `ovpackage COMMAND --help` and drop the option for that command. |
 | A backend line in `ovpackage version` reads `DISABLED` | Its extra is not installed in this environment | Install the named extra into the same environment, then rerun `ovpackage version`. |
 | `StorageAPI: ENABLED but not configured` | Storage API discovery is not set | Harmless unless you use that backend; otherwise configure it from the [storage guide](../../docs/public/storage.md#storage-api-authentication). |
@@ -47,12 +47,14 @@ compatibility: Run in the environment where the failure occurred; diagnostics de
 
 The library version from `ovpackage version` is separate from content versions such as `textures 2.0.0`; upgrading one never changes the other.
 
+For **0.2.1 to 0.3.0**, read the [migration and identity-recovery checklist](../ovpackage-cli/references/migration-0.3.md) first. Upgrade all readers before publishing format 6.0 packages/catalogs or format 3.0 copy patches: 0.2.1 and earlier cannot read them. Storage-core manifest format remains 1.0. Retain compatible artifacts as well as the old environment; downgrading the executable cannot convert new-format outputs.
+
 1. Record the current environment: `ovpackage version`, the install source, extras, and configuration. Keep that environment for comparison and rollback.
 2. Read the target release's notes in [CHANGELOG.md](../../CHANGELOG.md) and [releases](https://github.com/NVIDIA-Omniverse/ovpackage/releases): Python requirements, compatibility notes, renamed options or variables, and metadata format changes.
 3. Install the target into a **new** virtual environment with the same extras. Confirm `ovpackage version` and `ovpackage --help`.
 4. Validate against disposable repositories and fresh destinations: install existing versions and check `status`; run your Python integration inside `ContextManager`; repeat your mirror or export/import path; and validate any catalog or manifest parsers against the new output.
 5. If older ovpackage versions must read packages published by the new one, publish a disposable package with the new version and install it with each older version you support.
-6. Switch only after the required workflows pass. To roll back, return to the preserved environment; original package versions stay untouched.
+6. Switch only after the required workflows pass. To roll back, return to the preserved environment and select artifacts it can read, including dependencies. Original published versions stay untouched; do not rewrite metadata format fields to force compatibility.
 
 ## Report a problem
 

@@ -3,7 +3,7 @@ name: ovpackage-cli
 description: >
   Run ovpackage CLI commands
   to create, install, update, mirror, export, import, freeze, catalog, diff, check, and manage
-  versioned asset packages across S3, Azure, GCS, Nucleus, and local storage.
+  versioned asset packages across S3, Azure, GCS, HTTP, Hugging Face, Nucleus, Storage API, and local storage.
   Use when the user asks about ovpackage, asset packaging, package versioning, .wrapp files,
   asset publishing, asset mirroring, or reproducible builds.
 license: Apache-2.0  
@@ -41,37 +41,33 @@ Before running any ovpackage command, locate the binary:
 3. If found in venv, use the full path: `./venv/bin/ovpackage`
 4. Verify the version: `ovpackage version`
 
-`ovpackage version` prints the version and lists available storage backends. Storage API is an optional service-specific backend that most users don't have. When it's enabled (default) but no discovery URL or gRPC address is configured, the version line will read **"ENABLED but not configured"** -- **this is harmless** and does NOT affect S3, Azure, Nucleus, or local file operations. Example output:
-```
-you are running ovpackage version '2.2.0'
-S3 Storage Backend
-GCS Storage Backend
-StorageAPI: ENABLED but not configured: set OVPACKAGE_STORAGE_API_DISCOVERY_URL or OVPACKAGE_STORAGE_API_GRPC_ADDRESS   ← ignore this
-```
+`ovpackage version` prints the version and lists available storage backends. Storage API is an optional service-specific backend that most users don't have. When it's enabled (default) but no discovery URL or gRPC address is configured, the version line will read **"ENABLED but not configured"** -- **this is harmless** and does NOT affect S3, Azure, Nucleus, or local file operations. Use the installed output as the source of truth for the version and enabled backends; availability depends on installed extras and configuration.
 
-If ovpackage is not installed, tell the user to install it from this repository with `python -m pip install .[local]`, or from the published package when one is available.
+If ovpackage is not installed, tell the user to install it from this repository with `python -m pip install .`, or from the published package when one is available.
 
 ## Check Command Options First
 
 Before adding automation flags, check `ovpackage <command> --help`. Supported options vary by command and installed version, and command options go after the subcommand.
 
 - Add `--progress-report off` only when help lists `--progress-report`. It is useful for long-running operations; utility commands such as `cat`, `diff`, and `create-patch` may not accept it.
-- Add `--log-file ovpackage.log` when help lists `--log-file`. Current ovpackage builds expose it broadly, but installed help is authoritative.
+- Add `--log-file wrapp.log` when help lists `--log-file`. Current ovpackage builds expose it broadly, but installed help is authoritative.
 
 Examples:
 
 ```bash
 ovpackage create my_package 1.0.0 /path/to/source \
-    --progress-report off --log-file ovpackage.log
+    --progress-report off --log-file wrapp.log
 ovpackage cat s3://bucket/repo/.packages/pkg/1.0.0/.pkg.wrapp \
-    --log-file ovpackage.log
+    --log-file wrapp.log
 ovpackage diff /tmp/before.json /tmp/after.json --show \
-    --log-file ovpackage.log
+    --log-file wrapp.log
 ovpackage create-patch /tmp/current.json /tmp/new.json /tmp/base.json \
-    --patch /tmp/merge.patch --show --log-file ovpackage.log
+    --patch /tmp/merge.patch --show --log-file wrapp.log
 ```
 
 ## Core Concepts
+
+For ovpackage 0.2.x to 0.3.0 upgrades, mixed-version consumers, identity failures, or rollback advice, read [the migration checklist](references/migration-0.3.md) first. Upgrade readers before writers; an executable downgrade does not convert new-format artifacts.
 
 **Repository**: A `.packages` directory containing named packages with versioned subdirectories.
 ```
@@ -123,7 +119,7 @@ ovpackage create-patch /tmp/current.json /tmp/new.json /tmp/base.json \
 ### Conflict Resolution
 | Command | Usage |
 |---------|-------|
-| `create-patch` | `ovpackage create-patch CATALOG_A CATALOG_B BASE_CATALOG -o PATCH` |
+| `create-patch` | `ovpackage create-patch CATALOG_A CATALOG_B BASE_CATALOG --patch PATCH` |
 | `apply-patch` | `ovpackage apply-patch PATCH` |
 
 ### Inspection & Maintenance
@@ -240,14 +236,14 @@ ovpackage traceback /path/to/project/.my_project.wrapp
 
 10. **`.wrappignore`**: Works like `.gitignore`. Automatically picked up from the source directory during `catalog`, `create`, and `freeze`. Override with `--ignore-file`.
 
-11. **Storage API is NOT Nucleus**: ovpackage has six backends -- S3, Azure, GCS (`gs://`), Nucleus (`omniverse://`), local filesystem, and Storage API. Storage API is a separate optional service-specific gRPC service; it is **not** Nucleus. The Storage API backend is enabled by default but stays inert until either `OVPACKAGE_STORAGE_API_DISCOVERY_URL` or `OVPACKAGE_STORAGE_API_GRPC_ADDRESS` is set; until then the `version` command reports "ENABLED but not configured" -- this is harmless. Nucleus servers (`omniverse://` URLs) work independently and have nothing to do with Storage API.
+11. **Storage API is NOT Nucleus**: ovpackage supports S3, Azure, GCS (`gs://`), HTTP/HTTPS (read-only), Hugging Face datasets (`hf://datasets/owner/repo`, read-only), Nucleus (`omniverse://`), local filesystem, and Storage API. Storage API is a separate optional service-specific gRPC service; it is **not** Nucleus. The Storage API backend is enabled by default but stays inert until either `OVPACKAGE_STORAGE_API_DISCOVERY_URL` or `OVPACKAGE_STORAGE_API_GRPC_ADDRESS` is set; until then the `version` command reports "ENABLED but not configured" -- this is harmless. Nucleus servers (`omniverse://` URLs) work independently and have nothing to do with Storage API.
 
 ## Reporting Issues
 
 When an ovpackage command crashes, produces wrong output, or corrupts data:
 
 1. Re-run the failing command with `-v` for extra detail, or `--debug` for maximum diagnostics
-2. Collect the log file (`ovpackage.log`, or whatever `--log-file` was set to)
+2. Collect the log file (`wrapp.log` by default, or whatever `--log-file` was set to)
 3. Summarize the issue:
    - ovpackage version (`ovpackage version`)
    - Exact command that was run
@@ -262,7 +258,7 @@ the command the agent tried, and what went wrong.
 
 For detailed information, read these files from the skill's references directory:
 
-- **`references/cli-reference.md`** -- Complete syntax for all 26 commands with every option and default. Read when you need exact flag names, argument order, or option details.
+- **`references/cli-reference.md`** -- Command syntax and option reference. Read for flag names, argument order, and defaults; installed `--help` is authoritative.
 
 - **`references/storage-and-auth.md`** -- URL formats for each backend, auth methods, `OVPACKAGE_AUTH` format, storage semantics, performance tuning env vars. Read when dealing with auth errors, URL formats, or S3/Azure configuration.
 
